@@ -1,0 +1,4 @@
+from card_scanner.main import cli
+
+if __name__ == "__main__":
+    raise SystemExit(cli())
