@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import json
 import re
 import tempfile
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Iterator, Sequence, TextIO
 
 import httpx
 
@@ -107,9 +108,15 @@ class MagicAdapter(CatalogAdapter):
         try:
             meta_resp = http.get(SCRYFALL_BULK_URL)
             meta_resp.raise_for_status()
-            download_uri = meta_resp.json()["download_uri"]
+            meta = meta_resp.json()
+            download_uri = meta.get("jsonl_download_uri") or meta.get("download_uri")
+            if not download_uri:
+                raise RuntimeError(
+                    f"Scryfall bulk metadata missing download URI: keys={list(meta.keys())}"
+                )
 
-            with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+            suffix = ".jsonl.gz" if str(download_uri).endswith(".gz") else ".json"
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
                 tmp_path = Path(tmp.name)
                 with http.stream("GET", download_uri) as bulk_resp:
                     bulk_resp.raise_for_status()
@@ -119,7 +126,7 @@ class MagicAdapter(CatalogAdapter):
             total = 0
             batch: list[CardRecord] = []
             try:
-                for item in _iter_json_array(tmp_path):
+                for item in _iter_bulk_cards(tmp_path):
                     if item.get("digital"):
                         continue
                     image_uri = None
@@ -163,47 +170,86 @@ class MagicAdapter(CatalogAdapter):
                 http.close()
 
 
-def _iter_json_array(path: Path, chunk_size: int = 1024 * 512) -> Iterator[dict]:
-    """Incrementally yield objects from a large top-level JSON array without loading the whole file into RAM."""
-    decoder = json.JSONDecoder()
-    buf = ""
-    in_array = False
-    with path.open("r", encoding="utf-8") as f:
+def _is_gzip_file(path: Path) -> bool:
+    with path.open("rb") as f:
+        return f.read(2) == b"\x1f\x8b"
+
+
+def _iter_bulk_cards(path: Path) -> Iterator[dict]:
+    """Stream objects from either a gzipped/plain JSONL file or a JSON array file."""
+    opener = gzip.open if _is_gzip_file(path) else open
+    with opener(path, "rt", encoding="utf-8") as f:
+        # Peek first non-whitespace character to distinguish JSON array vs JSONL
+        first_char = ""
         while True:
-            chunk = f.read(chunk_size)
-            eof = chunk == ""
-            buf += chunk
-            pos = 0
-            n = len(buf)
-            if not in_array:
-                while pos < n and buf[pos].isspace():
-                    pos += 1
-                if pos < n and buf[pos] == "[":
-                    in_array = True
-                    pos += 1
-                elif eof:
-                    return
-                else:
-                    buf = buf[pos:]
-                    continue
-
-            while True:
-                while pos < n and buf[pos] in " \r\n\t,":
-                    pos += 1
-                if pos >= n:
-                    break
-                if buf[pos] == "]":
-                    return
-                try:
-                    obj, end = decoder.raw_decode(buf, pos)
-                except json.JSONDecodeError:
-                    if eof:
-                        raise
-                    break
-                if isinstance(obj, dict):
-                    yield obj
-                pos = end
-
-            buf = buf[pos:]
-            if eof:
+            ch = f.read(1)
+            if not ch:
                 return
+            if not ch.isspace():
+                first_char = ch
+                break
+
+        if first_char == "[":
+            yield from _iter_json_array_stream(f, initial="[")
+            return
+
+        # JSON Lines (Scryfall 2026 .jsonl.gz format)
+        first_line = first_char + f.readline()
+        if first_line.strip():
+            obj = json.loads(first_line)
+            if isinstance(obj, dict):
+                yield obj
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                yield obj
+
+
+def _iter_json_array_stream(
+    f: TextIO, initial: str = "", chunk_size: int = 1024 * 512
+) -> Iterator[dict]:
+    """Incrementally yield objects from a top-level JSON array stream."""
+    decoder = json.JSONDecoder()
+    buf = initial
+    in_array = False
+    while True:
+        chunk = f.read(chunk_size)
+        eof = chunk == ""
+        buf += chunk
+        pos = 0
+        n = len(buf)
+        if not in_array:
+            while pos < n and buf[pos].isspace():
+                pos += 1
+            if pos < n and buf[pos] == "[":
+                in_array = True
+                pos += 1
+            elif eof:
+                return
+            else:
+                buf = buf[pos:]
+                continue
+
+        while True:
+            while pos < n and buf[pos] in " \r\n\t,":
+                pos += 1
+            if pos >= n:
+                break
+            if buf[pos] == "]":
+                return
+            try:
+                obj, end = decoder.raw_decode(buf, pos)
+            except json.JSONDecodeError:
+                if eof:
+                    raise
+                break
+            if isinstance(obj, dict):
+                yield obj
+            pos = end
+
+        buf = buf[pos:]
+        if eof:
+            return

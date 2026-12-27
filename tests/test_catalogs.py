@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 
@@ -79,6 +80,66 @@ def test_mtg_adapter_sync_parses_scryfall_bulk_and_skips_digital_only(tmp_data_d
     delver = db.get_card("mtg", "uuid-dfc-card")
     assert delver is not None
     assert delver.image_uri == "https://cards.scryfall.io/small/delver.jpg"
+
+
+def test_mtg_adapter_sync_supports_2026_jsonl_gz_download_uri(tmp_data_dir: Path):
+    jsonl_lines = "\n".join(
+        [
+            json.dumps(
+                {
+                    "id": "uuid-fra-254",
+                    "oracle_id": "oracle-pyro",
+                    "name": "Way of the Pyromancer",
+                    "set": "fra",
+                    "set_name": "Reality Fracture",
+                    "collector_number": "254",
+                    "rarity": "uncommon",
+                    "type_line": "Legendary Enchantment",
+                    "digital": False,
+                    "prices": {"usd": "0.50"},
+                    "image_uris": {"small": "https://cards.scryfall.io/small/pyro.jpg"},
+                }
+            ),
+            json.dumps(
+                {
+                    "id": "uuid-fra-087",
+                    "oracle_id": "oracle-echo",
+                    "name": "Identity Echo",
+                    "set": "fra",
+                    "set_name": "Reality Fracture",
+                    "collector_number": "0087",
+                    "rarity": "rare",
+                    "type_line": "Enchantment",
+                    "digital": False,
+                    "prices": {"usd": "1.25"},
+                    "image_uris": {"small": "https://cards.scryfall.io/small/echo.jpg"},
+                }
+            ),
+        ]
+    )
+    gz_bytes = gzip.compress(jsonl_lines.encode("utf-8"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/bulk-data/default-cards"):
+            return httpx.Response(
+                200,
+                json={
+                    "object": "bulk_data",
+                    "type": "default_cards",
+                    "jsonl_download_uri": "https://data.scryfall.io/default-cards/default-cards.jsonl.gz",
+                },
+            )
+        if request.url.path.endswith(".jsonl.gz"):
+            return httpx.Response(200, content=gz_bytes)
+        return httpx.Response(404)
+
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        count = MagicAdapter().sync(db, client=client)
+
+    assert count == 2
+    assert len(db.search_by_name("mtg", "Way of the Pyromancer")) == 1
+    assert len(db.find_by_set_collector("mtg", "FRA", "87")) == 1
 
 
 def test_mtg_adapter_parse_ocr_extracts_title_set_and_collector():
