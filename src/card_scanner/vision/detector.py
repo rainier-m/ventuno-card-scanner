@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+import cv2
+import numpy as np
+
+TARGET_CARD_ASPECT = 63.0 / 88.0  # ~0.7159
+
+
+@dataclass
+class DetectedCard:
+    contour: np.ndarray
+    warped_bgr: np.ndarray
+    aspect_ratio: float
+    area_ratio: float
+    sharpness: float
+    glare_pct: float
+
+
+def compute_sharpness(image_bgr: np.ndarray) -> float:
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def compute_glare_pct(image_bgr: np.ndarray) -> float:
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+    glare_mask = (val >= 248) & (sat <= 20)
+    return float(np.mean(glare_mask) * 100.0)
+
+
+def _order_quad_points(pts: np.ndarray) -> np.ndarray:
+    pts = pts.reshape(4, 2).astype(np.float32)
+    s = pts.sum(axis=1)
+    diff = np.diff(pts, axis=1).reshape(-1)
+    tl = pts[np.argmin(s)]
+    br = pts[np.argmax(s)]
+    tr = pts[np.argmin(diff)]
+    bl = pts[np.argmax(diff)]
+    ordered = np.array([tl, tr, br, bl], dtype=np.float32)
+
+    # Ensure portrait orientation (top edge shorter than side edge)
+    top_w = float(np.linalg.norm(tr - tl))
+    left_h = float(np.linalg.norm(bl - tl))
+    if top_w > left_h:
+        # Rotate points 90 degrees so long side becomes height
+        ordered = np.array([bl, tl, tr, br], dtype=np.float32)
+    return ordered
+
+
+def _quad_aspect(ordered_pts: np.ndarray) -> float:
+    tl, tr, br, bl = ordered_pts
+    w = 0.5 * (np.linalg.norm(tr - tl) + np.linalg.norm(br - bl))
+    h = 0.5 * (np.linalg.norm(bl - tl) + np.linalg.norm(br - tr))
+    if h <= 1e-6 or w <= 1e-6:
+        return 0.0
+    return float(min(w, h) / max(w, h))
+
+
+def detect_and_deskew(
+    frame_bgr: np.ndarray,
+    target_size: tuple[int, int] = (630, 880),
+    min_area_ratio: float = 0.04,
+    max_area_ratio: float = 0.92,
+    aspect_tolerance: float = 0.12,
+) -> DetectedCard | None:
+    if frame_bgr is None or frame_bgr.size == 0:
+        return None
+    h_img, w_img = frame_bgr.shape[:2]
+    frame_area = float(h_img * w_img)
+
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, 40, 140)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
+
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    best_candidate: tuple[float, np.ndarray, float, float] | None = None
+    for cnt in sorted(contours, key=cv2.contourArea, reverse=True)[:10]:
+        area = float(cv2.contourArea(cnt))
+        area_ratio = area / frame_area
+        if not (min_area_ratio <= area_ratio <= max_area_ratio):
+            continue
+
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, 0.02 * peri, True)
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            quad = _order_quad_points(approx)
+        else:
+            rect = cv2.minAreaRect(cnt)
+            box = cv2.boxPoints(rect)
+            quad = _order_quad_points(box)
+
+        aspect = _quad_aspect(quad)
+        if abs(aspect - TARGET_CARD_ASPECT) > aspect_tolerance:
+            continue
+
+        # Prefer largest valid card contour
+        if best_candidate is None or area_ratio > best_candidate[0]:
+            best_candidate = (area_ratio, quad, aspect, area_ratio)
+
+    if best_candidate is None:
+        return None
+
+    _, quad, aspect, area_ratio = best_candidate
+    dst_w, dst_h = target_size
+    dst = np.array(
+        [[0, 0], [dst_w - 1, 0], [dst_w - 1, dst_h - 1], [0, dst_h - 1]],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(quad, dst)
+    warped = cv2.warpPerspective(frame_bgr, matrix, (dst_w, dst_h))
+
+    return DetectedCard(
+        contour=quad.astype(np.int32),
+        warped_bgr=warped,
+        aspect_ratio=aspect,
+        area_ratio=area_ratio,
+        sharpness=compute_sharpness(warped),
+        glare_pct=compute_glare_pct(warped),
+    )
+
+
+def select_sharpest_frame(
+    frames: Sequence[np.ndarray],
+) -> tuple[np.ndarray, float]:
+    if not frames:
+        raise ValueError("frames sequence must not be empty")
+    best_frame = frames[0]
+    best_score = -1.0
+    for f in frames:
+        score = compute_sharpness(f)
+        if score > best_score:
+            best_score = score
+            best_frame = f
+    return best_frame, best_score

@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from card_scanner.catalogs.base import CatalogAdapter, RoiBox
+from card_scanner.models import OcrExtraction
+from card_scanner.vision.detector import DetectedCard, detect_and_deskew
+from card_scanner.vision.ocr import OcrBackend, RapidOcrBackend
+
+
+class VisionPipeline:
+    def __init__(self, ocr_backend: OcrBackend | None = None) -> None:
+        self.ocr_backend: OcrBackend = ocr_backend or RapidOcrBackend()
+
+    @staticmethod
+    def preprocess_for_ocr(image_bgr: np.ndarray) -> np.ndarray:
+        lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        l_eq = clahe.apply(l_ch)
+        merged = cv2.merge((l_eq, a_ch, b_ch))
+        return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+
+    @staticmethod
+    def crop_roi(image_bgr: np.ndarray, box: RoiBox) -> np.ndarray:
+        h, w = image_bgr.shape[:2]
+        x1 = max(0, min(w - 1, int(round(box.x1 * w))))
+        y1 = max(0, min(h - 1, int(round(box.y1 * h))))
+        x2 = max(x1 + 1, min(w, int(round(box.x2 * w))))
+        y2 = max(y1 + 1, min(h, int(round(box.y2 * h))))
+        return image_bgr[y1:y2, x1:x2]
+
+    def _run_ocr_on_card(
+        self,
+        warped_bgr: np.ndarray,
+        adapter: CatalogAdapter,
+    ) -> OcrExtraction:
+        enhanced = self.preprocess_for_ocr(warped_bgr)
+        all_lines: list[str] = []
+        confidences: list[float] = []
+        roi_texts: dict[str, str] = {}
+
+        if adapter.ocr_mode == "full":
+            pairs = self.ocr_backend.extract_lines(enhanced)
+            for text, conf in pairs:
+                all_lines.append(text)
+                confidences.append(conf)
+        else:
+            for box in adapter.roi_profile():
+                crop = self.crop_roi(enhanced, box)
+                pairs = self.ocr_backend.extract_lines(crop)
+                texts = [t for t, _ in pairs]
+                roi_texts[box.name] = " ".join(texts).strip()
+                all_lines.extend(texts)
+                confidences.extend(c for _, c in pairs)
+
+            # Fallback to full-card OCR if ROI title came up empty
+            if not roi_texts.get("title"):
+                full_pairs = self.ocr_backend.extract_lines(enhanced)
+                for text, conf in full_pairs:
+                    all_lines.append(text)
+                    confidences.append(conf)
+
+        extraction = adapter.parse_ocr_lines(all_lines, roi_texts=roi_texts)
+        if confidences:
+            extraction.ocr_confidence = float(sum(confidences) / len(confidences))
+        return extraction
+
+    def analyze_frame(
+        self,
+        frame_bgr: np.ndarray,
+        adapter: CatalogAdapter,
+        allow_rotate_180: bool = True,
+    ) -> tuple[DetectedCard | None, OcrExtraction | None, bool]:
+        detected = detect_and_deskew(frame_bgr)
+        if detected is None:
+            return None, None, False
+
+        extraction = self._run_ocr_on_card(detected.warped_bgr, adapter)
+        if allow_rotate_180 and not extraction.title_text.strip():
+            rotated_img = cv2.rotate(detected.warped_bgr, cv2.ROTATE_180)
+            rotated_ext = self._run_ocr_on_card(rotated_img, adapter)
+            if rotated_ext.title_text.strip() or len(rotated_ext.raw_lines) > len(extraction.raw_lines):
+                detected = DetectedCard(
+                    contour=detected.contour,
+                    warped_bgr=rotated_img,
+                    aspect_ratio=detected.aspect_ratio,
+                    area_ratio=detected.area_ratio,
+                    sharpness=detected.sharpness,
+                    glare_pct=detected.glare_pct,
+                )
+                return detected, rotated_ext, True
+
+        return detected, extraction, False
