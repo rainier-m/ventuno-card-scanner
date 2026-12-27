@@ -590,6 +590,33 @@ class CollectionDB:
                 cur = self._conn.execute("DELETE FROM binders WHERE id = ?", (binder_id,))
                 return cur.rowcount > 0
 
+    def add_card_to_binder(
+        self,
+        binder_id: int,
+        card: CardRecord,
+        quantity: int = 1,
+        finish: str = "nonfoil",
+        image_path: str | None = None,
+        notes: str = "",
+    ) -> BinderItemRecord:
+        pseudo_scan = ScanRecord(
+            session_id=0,
+            game_id=card.game_id,
+            printing_id=card.printing_id,
+            name=card.name,
+            set_code=card.set_code,
+            set_name=card.set_name,
+            collector_number=card.collector_number,
+            finish=finish,
+            quantity=quantity,
+            confidence=1.0,
+            price_usd=card.price_usd,
+            image_path=image_path,
+        )
+        return self.add_scan_to_binder(
+            binder_id, pseudo_scan, quantity=quantity, finish=finish, notes=notes
+        )
+
     def add_scan_to_binder(
         self,
         binder_id: int,

@@ -251,6 +251,23 @@ class CatalogDB:
             ).fetchall()
             return [self._row_to_card(r) for r in rows]
 
+    def find_by_name_and_set(
+        self, game_id: str, name: str, set_code: str
+    ) -> list[CardRecord]:
+        nl = name.strip().lower()
+        sc = set_code.strip().lower()
+        if not nl or not sc:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM cards
+                WHERE game_id = ? AND name_lower = ? AND set_code_lower = ?
+                """,
+                (game_id, nl, sc),
+            ).fetchall()
+            return [self._row_to_card(r) for r in rows]
+
     def _run_fts(self, game_id: str, fts_q: str, limit: int) -> list[sqlite3.Row]:
         if not fts_q:
             return []

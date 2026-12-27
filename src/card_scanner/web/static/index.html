@@ -100,7 +100,7 @@
                 </div>
                 <div class="binder-bar">
                   <select id="last-binder-select" aria-label="Target Binder"></select>
-                  <button id="last-add-binder-btn" class="btn btn-primary btn-sm">+ Add to Binder</button>
+                  <button id="last-add-binder-btn" class="btn btn-primary btn-sm">+ Add This Card to Binder</button>
                   <button id="last-new-binder-btn" class="btn btn-sm" title="Create a new binder or collection">+ New</button>
                 </div>
               </div>
@@ -118,15 +118,23 @@
                       <option value="etched">Etched</option>
                       <option value="promo">Promo</option>
                     </select>
+                    <button id="last-review-discard-btn" class="btn btn-danger btn-sm">Discard</button>
+                  </div>
+                  <div class="binder-bar">
                     <label class="toggle-chip">
                       <input type="checkbox" id="last-review-add-binder" checked />
-                      <span>Also add to binder</span>
+                      <span>Add to:</span>
                     </label>
-                    <button id="last-review-discard-btn" class="btn btn-danger btn-sm">Discard</button>
+                    <select id="last-review-binder-select" aria-label="Target Binder for Review"></select>
+                    <button id="last-review-new-binder-btn" class="btn btn-sm" title="Create a new binder">+ New</button>
                   </div>
                 </div>
               </div>
               <div id="last-review-cands" class="cand-list" style="margin-top:10px;"></div>
+              <div class="inline-controls" style="margin-top:8px;">
+                <input type="search" id="last-review-search" style="flex:1;" placeholder="Not listed? Search catalog to confirm &amp; add..." />
+              </div>
+              <div id="last-review-search-results" class="cand-list" style="margin-top:6px;"></div>
             </div>
           </div>
 
@@ -240,6 +248,21 @@
             <a id="binder-exp-obsidian" class="btn btn-sm btn-primary" href="#">Obsidian MD</a>
           </div>
         </div>
+        <div class="filter-row" style="margin-top:10px;">
+          <input type="search" id="binder-quick-add" placeholder="+ Quick one-off add from catalog (type card name)..." />
+          <select id="binder-quick-game">
+            <option value="mtg">MTG</option>
+            <option value="cyberpunk">Cyberpunk</option>
+            <option value="sorcery">Sorcery</option>
+          </select>
+          <select id="binder-quick-finish">
+            <option value="nonfoil">Non-Foil</option>
+            <option value="foil">Foil</option>
+            <option value="etched">Etched</option>
+            <option value="promo">Promo</option>
+          </select>
+        </div>
+        <div id="binder-quick-results" class="cand-list" style="margin-bottom:8px;"></div>
         <div id="binder-grid" class="binder-grid"></div>
         <div id="binder-table-wrap" class="table-wrap hidden" style="margin-top:10px;">
           <table class="data-table">

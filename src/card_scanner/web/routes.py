@@ -73,6 +73,14 @@ class BinderAddFromScanBody(BaseModel):
     notes: str = ""
 
 
+class BinderAddFromCardBody(BaseModel):
+    game_id: str
+    printing_id: str
+    quantity: int = Field(default=1, ge=1)
+    finish: FinishType = "nonfoil"
+    notes: str = ""
+
+
 class BinderItemPatchBody(BaseModel):
     quantity: int | None = Field(default=None, ge=1)
     finish: FinishType | None = None
@@ -475,6 +483,28 @@ def build_router(
             item = engine.collection_db.add_scan_to_binder(
                 binder_id,
                 scan,
+                quantity=body.quantity,
+                finish=body.finish,
+                notes=body.notes,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        binder = engine.collection_db.get_binder(binder_id)
+        return {
+            "item": item.model_dump(),
+            "binder": binder.model_dump() if binder else None,
+            "total_binder_cards": engine.collection_db.total_binder_cards(),
+        }
+
+    @router.post("/api/binders/{binder_id}/items/from-card")
+    def add_card_to_binder(binder_id: int, body: BinderAddFromCardBody) -> dict:
+        card = engine.catalog_db.get_card(body.game_id, body.printing_id)
+        if card is None:
+            raise HTTPException(status_code=404, detail="Card not found in catalog")
+        try:
+            item = engine.collection_db.add_card_to_binder(
+                binder_id,
+                card,
                 quantity=body.quantity,
                 finish=body.finish,
                 notes=body.notes,

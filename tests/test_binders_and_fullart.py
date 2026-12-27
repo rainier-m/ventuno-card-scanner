@@ -353,3 +353,95 @@ def test_reassign_and_reopen_after_bad_review_preserves_image_and_saves_sample(t
     assert "Carnivorous Cultivator // Enroot" in reopened["raw_ocr_text"]
     assert client.get("/api/collection").json()["items"] == []
     assert len(client.get("/api/review").json()["items"]) == 1
+
+
+def test_matcher_finds_beast_token_in_tfra_when_collector_number_is_missed(tmp_data_dir: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="tmed-w1",
+                name="Beast",
+                set_code="tmed",
+                set_name="Mythic Edition Tokens",
+                collector_number="W1",
+                card_type="Token Creature — Beast",
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="tm15-5",
+                name="Beast",
+                set_code="tm15",
+                set_name="Magic 2015 Tokens",
+                collector_number="5",
+                card_type="Token Creature — Beast",
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="tfra-10",
+                name="Beast",
+                set_code="tfra",
+                set_name="Reality Fracture Tokens",
+                collector_number="10",
+                card_type="Token Creature — Beast",
+            ),
+        ]
+    )
+    matcher = CardMatcher(db, ThumbnailCache(tmp_data_dir / "thumbs", db, enabled=False))
+    ext = OcrExtraction(
+        game_id="mtg",
+        title_text="BEAST",
+        set_code="FRA",
+        collector_number=None,
+        type_line="",
+        raw_lines=["BEAST", "FRA·EN", "SIMON DOMINIC"],
+        ocr_confidence=0.97,
+    )
+    res = matcher.match("mtg", ext)
+    assert res.decision == "auto_accept"
+    assert res.matched_card is not None
+    assert res.matched_card.printing_id == "tfra-10"
+
+
+def test_one_off_add_card_directly_to_binder_and_ui_hooks(tmp_path: Path):
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="tfra-10",
+                name="Beast",
+                set_code="tfra",
+                set_name="Reality Fracture Tokens",
+                collector_number="10",
+                card_type="Token Creature — Beast",
+            )
+        ]
+    )
+    collection_db = CollectionDB(cfg.collection_db_path)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[_make_card_frame()]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry([MagicAdapter()]),
+        VisionPipeline(ocr_backend=_StubOcr([])),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False)),
+    )
+    client = TestClient(create_app(engine, cfg, start_engine=False))
+
+    b = client.get("/api/binders").json()["binders"][0]
+    added = client.post(
+        f"/api/binders/{b['id']}/items/from-card",
+        json={"game_id": "mtg", "printing_id": "tfra-10", "quantity": 2, "finish": "foil"},
+    ).json()
+    assert added["item"]["name"] == "Beast"
+    assert added["item"]["quantity"] == 2
+    assert added["item"]["finish"] == "foil"
+
+    html = Path("src/card_scanner/web/static/index.html").read_text(encoding="utf-8")
+    assert 'id="last-review-binder-select"' in html
+    assert 'id="last-review-search"' in html
+    assert 'id="binder-quick-add"' in html

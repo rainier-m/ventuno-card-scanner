@@ -88,6 +88,16 @@ class CardMatcher:
             ):
                 by_id[c.printing_id] = c
 
+        if extraction.title_text.strip() and extraction.set_code:
+            # Pull exact set and token-set (e.g. "fra" + "tfra") for common tokens like Beast/Goblin
+            clean_title = _clean_title_for_match(extraction.title_text)
+            sc = extraction.set_code.strip().lower()
+            for c in self.catalog_db.find_by_name_and_set(game_id, clean_title, sc):
+                by_id[c.printing_id] = c
+            if not sc.startswith("t"):
+                for c in self.catalog_db.find_by_name_and_set(game_id, clean_title, f"t{sc}"):
+                    by_id[c.printing_id] = c
+
         if extraction.title_text.strip():
             for c in self.catalog_db.search_by_name(game_id, extraction.title_text, limit=40):
                 by_id[c.printing_id] = c
@@ -147,12 +157,22 @@ class CardMatcher:
             elif is_token_ocr and not is_token_card:
                 n_score = max(0.0, n_score - 0.12)
 
-            set_match = bool(ext_set and card.set_code.lower() == ext_set)
+            card_set = card.set_code.lower()
+            set_match = bool(
+                ext_set
+                and (
+                    card_set == ext_set
+                    or (is_token_card and not has_nontoken_type and card_set == f"t{ext_set}")
+                )
+            )
             col_match = bool(ext_col and normalize_collector(card.collector_number) == ext_col)
             if set_match and col_match:
                 c_bonus = 0.15
             elif col_match and n_score >= self.name_threshold:
                 # Exact collector number (e.g. "205" vs "296", or "87" vs "87p") cleanly breaks ties
+                c_bonus = 0.06
+            elif set_match and is_token_card and not has_nontoken_type and n_score >= 0.95:
+                # Token printed with set code (e.g. "BEAST" + "FRA" -> "tfra") breaks ties cleanly
                 c_bonus = 0.06
             elif set_match or col_match:
                 c_bonus = 0.04

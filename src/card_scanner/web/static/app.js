@@ -124,6 +124,8 @@
     }
     const candsWrap = $("last-review-cands");
     candsWrap.innerHTML = "";
+    if ($("last-review-search")) $("last-review-search").value = "";
+    if ($("last-review-search-results")) $("last-review-search-results").innerHTML = "";
     (review.candidates || []).slice(0, 4).forEach((c) => {
       const b = document.createElement("button");
       b.className = "btn cand-btn";
@@ -439,7 +441,7 @@
       localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
     }
 
-    ["last-binder-select", "binder-select"].forEach((selId) => {
+    ["last-binder-select", "last-review-binder-select", "binder-select"].forEach((selId) => {
       const sel = $(selId);
       if (!sel) return;
       sel.innerHTML = "";
@@ -898,12 +900,17 @@
     }
   });
 
-  $("last-binder-select").addEventListener("change", (e) => {
-    state.activeBinderId = Number(e.target.value);
+  function syncActiveBinderId(bid) {
+    state.activeBinderId = Number(bid);
     localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
-    if ($("binder-select")) $("binder-select").value = String(state.activeBinderId);
+    ["last-binder-select", "last-review-binder-select", "binder-select"].forEach((selId) => {
+      if ($(selId)) $(selId).value = String(state.activeBinderId);
+    });
     updateBinderExportLinks();
-  });
+  }
+
+  $("last-binder-select").addEventListener("change", (e) => syncActiveBinderId(e.target.value));
+  $("last-review-binder-select").addEventListener("change", (e) => syncActiveBinderId(e.target.value));
 
   $("last-add-binder-btn").addEventListener("click", async () => {
     if (!state.lastScan) return;
@@ -916,12 +923,62 @@
   });
 
   $("last-new-binder-btn").addEventListener("click", promptCreateBinder);
+  $("last-review-new-binder-btn").addEventListener("click", promptCreateBinder);
   $("new-binder-btn").addEventListener("click", promptCreateBinder);
 
+  $("last-review-search").addEventListener("input", async () => {
+    if (!state.lastReview) return;
+    const q = $("last-review-search").value.trim();
+    const box = $("last-review-search-results");
+    if (q.length < 2) { box.innerHTML = ""; return; }
+    const gid = state.lastReview.game_id || "mtg";
+    const res = await api(`/api/catalog/search?game_id=${encodeURIComponent(gid)}&q=${encodeURIComponent(q)}&limit=8`);
+    box.innerHTML = "";
+    res.items.forEach((c) => {
+      const b = document.createElement("button");
+      b.className = "btn cand-btn";
+      b.innerHTML = `<span>Confirm: ${escapeHtml(c.name)} (${escapeHtml((c.set_code || "").toUpperCase())} #${escapeHtml(c.collector_number)})</span><span>${escapeHtml(c.set_name || "")}</span>`;
+      b.addEventListener("click", () => {
+        const fin = $("last-review-finish").value || "nonfoil";
+        const addToBinder = $("last-review-add-binder") && $("last-review-add-binder").checked;
+        const bid = addToBinder ? state.activeBinderId : null;
+        resolveReview(state.lastReview.id, c.game_id, c.printing_id, fin, bid);
+      });
+      box.appendChild(b);
+    });
+  });
+
+  $("binder-quick-add").addEventListener("input", async () => {
+    const q = $("binder-quick-add").value.trim();
+    const box = $("binder-quick-results");
+    if (q.length < 2) { box.innerHTML = ""; return; }
+    const gid = $("binder-quick-game").value || "mtg";
+    const res = await api(`/api/catalog/search?game_id=${encodeURIComponent(gid)}&q=${encodeURIComponent(q)}&limit=8`);
+    box.innerHTML = "";
+    res.items.forEach((c) => {
+      const b = document.createElement("button");
+      b.className = "btn cand-btn";
+      b.innerHTML = `<span>+ Add: ${escapeHtml(c.name)} (${escapeHtml((c.set_code || "").toUpperCase())} #${escapeHtml(c.collector_number)})</span><span>${escapeHtml(c.set_name || "")}</span>`;
+      b.addEventListener("click", async () => {
+        if (!state.activeBinderId) await loadBinders(false);
+        const fin = $("binder-quick-finish").value || "nonfoil";
+        const added = await api(`/api/binders/${state.activeBinderId}/items/from-card`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ game_id: c.game_id, printing_id: c.printing_id, quantity: 1, finish: fin }),
+        });
+        showToast(`Added ${added.item.name} to "${added.binder ? added.binder.name : "Binder"}" (×${added.item.quantity})`);
+        $("binder-quick-add").value = "";
+        box.innerHTML = "";
+        await loadBinders(true);
+        refreshStatus();
+      });
+      box.appendChild(b);
+    });
+  });
+
   $("binder-select").addEventListener("change", async (e) => {
-    state.activeBinderId = Number(e.target.value);
-    localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
-    if ($("last-binder-select")) $("last-binder-select").value = String(state.activeBinderId);
+    syncActiveBinderId(e.target.value);
     await loadBinderItems();
   });
 
