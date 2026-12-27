@@ -1,0 +1,223 @@
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from card_scanner.catalogs.cyberpunk import CyberpunkAdapter
+from card_scanner.catalogs.mtg import MagicAdapter
+from card_scanner.catalogs.registry import CatalogRegistry
+from card_scanner.catalogs.sorcery import SorceryAdapter
+from card_scanner.storage.catalog_db import CatalogDB
+
+
+def test_mtg_adapter_sync_parses_scryfall_bulk_and_skips_digital_only(tmp_data_dir: Path):
+    bulk_payload = [
+        {
+            "id": "uuid-sol-ring-cmm",
+            "oracle_id": "oracle-sol-ring",
+            "name": "Sol Ring",
+            "set": "cmm",
+            "set_name": "Commander Masters",
+            "collector_number": "378",
+            "rarity": "uncommon",
+            "type_line": "Artifact",
+            "colors": [],
+            "finishes": ["nonfoil", "foil"],
+            "digital": False,
+            "prices": {"usd": "1.85"},
+            "image_uris": {"small": "https://cards.scryfall.io/small/sol.jpg", "art_crop": "https://cards.scryfall.io/art_crop/sol.jpg"},
+        },
+        {
+            "id": "uuid-dfc-card",
+            "oracle_id": "oracle-dfc",
+            "name": "Delver of Secrets // Insectile Aberration",
+            "set": "isd",
+            "set_name": "Innistrad",
+            "collector_number": "51",
+            "rarity": "common",
+            "type_line": "Creature — Human Wizard",
+            "colors": ["U"],
+            "finishes": ["nonfoil", "foil"],
+            "digital": False,
+            "prices": {"usd": "1.10"},
+            "card_faces": [
+                {"name": "Delver of Secrets", "image_uris": {"small": "https://cards.scryfall.io/small/delver.jpg"}}
+            ],
+        },
+        {
+            "id": "uuid-arena-only",
+            "oracle_id": "oracle-arena",
+            "name": "Alchemy Digital Card",
+            "set": "ymkm",
+            "set_name": "Alchemy",
+            "collector_number": "1",
+            "rarity": "rare",
+            "digital": True,
+            "prices": {"usd": None},
+        },
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/bulk-data/default-cards"):
+            return httpx.Response(200, json={"download_uri": "https://data.scryfall.io/default-cards.json"})
+        if request.url.path.endswith("/default-cards.json"):
+            return httpx.Response(200, json=bulk_payload)
+        return httpx.Response(404)
+
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    adapter = MagicAdapter()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        count = adapter.sync(db, client=client)
+
+    assert count == 2
+    assert db.count_by_game() == {"mtg": 2}
+    sol = db.get_card("mtg", "uuid-sol-ring-cmm")
+    assert sol is not None
+    assert sol.price_usd == pytest.approx(1.85)
+    assert sol.image_uri == "https://cards.scryfall.io/small/sol.jpg"
+    delver = db.get_card("mtg", "uuid-dfc-card")
+    assert delver is not None
+    assert delver.image_uri == "https://cards.scryfall.io/small/delver.jpg"
+
+
+def test_mtg_adapter_parse_ocr_extracts_title_set_and_collector():
+    adapter = MagicAdapter()
+    ext = adapter.parse_ocr_lines(
+        lines=["Sol Ring", "Artifact", "0378 U", "CMM • EN"],
+        roi_texts={"title": "Sol Ring", "type_line": "Artifact", "collector": "0378 U\nCMM • EN"},
+    )
+    assert ext.title_text == "Sol Ring"
+    assert ext.set_code == "CMM"
+    assert ext.collector_number == "0378"
+
+    ext2 = adapter.parse_ocr_lines(
+        lines=["Arcane Signet", "240/300 LTC"],
+        roi_texts={"title": "Arcane Signet", "collector": "240/300 LTC"},
+    )
+    assert ext2.set_code == "LTC"
+    assert ext2.collector_number == "240"
+
+
+def test_cyberpunk_adapter_seed_load_and_csv_import(tmp_data_dir: Path, tmp_path: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    adapter = CyberpunkAdapter(seed_path=Path("data/seeds/cyberpunk_wnc_seed.json"))
+    count = adapter.sync(db)
+    assert count >= 30
+    assert len(db.search_by_name("cyberpunk", "Jackie Welles")) == 1
+    assert len(db.search_by_name("cyberpunk", "Zetatech Faceplate")) == 1
+
+    csv_file = tmp_path / "extra_cpk.csv"
+    csv_file.write_text(
+        "printing_id,name,set_code,set_name,collector_number,rarity,card_type,price_usd\n"
+        "prm-wnc-001,Skippy: Smart Pistol,PRM-WNC,Welcome to Night City Promos,001,promo,Gear,12.50\n",
+        encoding="utf-8",
+    )
+    added = adapter.import_file(db, csv_file)
+    assert added == 1
+    skippy = db.get_card("cyberpunk", "prm-wnc-001")
+    assert skippy is not None
+    assert skippy.price_usd == pytest.approx(12.50)
+
+
+def test_cyberpunk_adapter_ocr_normalizes_beta_prefix_and_serials():
+    adapter = CyberpunkAdapter()
+
+    for raw_beta in ["β001", "B001", "8001"]:
+        ext = adapter.parse_ocr_lines(["Johnny Silverhand", f"MS01-WNC {raw_beta}"])
+        assert ext.set_code == "MS01-WNC"
+        assert ext.collector_number == "001"
+        assert ext.metadata.get("is_beta") is True
+
+    ext_sd = adapter.parse_ocr_lines(["Jackie Welles: Pour One Out For Me", "SD01-WNC 003"])
+    assert ext_sd.set_code == "SD01-WNC"
+    assert ext_sd.collector_number == "003"
+    assert ext_sd.metadata.get("is_beta") is False
+
+    ext_variant = adapter.parse_ocr_lines(["V: Streetkid", "MS01-WNC 005b"])
+    assert ext_variant.set_code == "MS01-WNC"
+    assert ext_variant.collector_number == "005b"
+
+
+def test_cyberpunk_pokewallet_sync_and_429_preserves_existing_catalog(tmp_data_dir: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    seed_adapter = CyberpunkAdapter(seed_path=Path("data/seeds/cyberpunk_wnc_seed.json"))
+    initial = seed_adapter.sync(db)
+    assert initial >= 30
+
+    seen_headers: list[str | None] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(request.headers.get("X-API-Key"))
+        if request.url.path == "/cpk/sets":
+            return httpx.Response(200, json={"data": [{"id": "ms01-wnc", "code": "MS01-WNC", "name": "Welcome to Night City"}]})
+        if request.url.path in ("/cpk/sets/ms01-wnc/cards", "/cpk/cards"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "cpk-api-171",
+                            "name": "Sasha Yakovleva",
+                            "set_code": "MS01-WNC",
+                            "set_name": "Welcome to Night City",
+                            "collector_number": "171",
+                            "rarity": "iconic",
+                            "type": "Legend",
+                            "price_usd": 45.0,
+                            "image_url": "https://cdn.pokewallet.io/cpk/171.jpg",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    api_adapter = CyberpunkAdapter(api_key="pk_test_123", seed_path=Path("data/seeds/cyberpunk_wnc_seed.json"))
+    with httpx.Client(transport=httpx.MockTransport(ok_handler)) as client:
+        synced = api_adapter.sync(db, client=client)
+    assert synced == 1
+    assert all(h == "pk_test_123" for h in seen_headers)
+    assert db.get_card("cyberpunk", "cpk-api-171") is not None
+
+    # Now simulate HTTP 429 rate limit: must raise error AND preserve all existing DB rows!
+    count_before = db.count_by_game()["cyberpunk"]
+
+    def rate_limit_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": "rate limit exceeded"})
+
+    with httpx.Client(transport=httpx.MockTransport(rate_limit_handler)) as client:
+        with pytest.raises(RuntimeError, match="429"):
+            api_adapter.sync(db, client=client)
+
+    assert db.count_by_game()["cyberpunk"] == count_before
+
+
+def test_sorcery_adapter_parses_official_api_payload_and_registry(tmp_data_dir: Path):
+    payload = [
+        {
+            "name": "Philosopher's Stone",
+            "guardian": {"rarity": "Unique", "type": "Artifact"},
+            "sets": [
+                {
+                    "name": "Alpha",
+                    "slug": "alp",
+                    "variants": [{"slug": "alp_philosophers_stone_b_s", "finish": "Standard"}],
+                }
+            ],
+        }
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    adapter = SorceryAdapter()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        count = adapter.sync(db, client=client)
+    assert count == 1
+    hits = db.search_by_name("sorcery", "Philosopher")
+    assert len(hits) == 1
+    assert hits[0].set_code == "alp"
+
+    reg = CatalogRegistry.default(seed_path=Path("data/seeds/cyberpunk_wnc_seed.json"))
+    assert set(reg.all_ids()) == {"mtg", "cyberpunk", "sorcery"}
