@@ -59,7 +59,7 @@ card-scanner serve --host 0.0.0.0 --port 8000
 - **On your mobile phone (same Wi-Fi):** Open `http://<ventuno-ip>:8000` (find IP with `hostname -I`).
 
 ### 4. Access Privately Over Tailscale HTTPS (Recommended for Mobile)
-Publish the web portal privately to your tailnet with real Let's Encrypt HTTPS (`https://ventuno-scanner.<your-tailnet>.ts.net`, automatic `wss://` WebSockets, unbuffered MJPEG streaming, and **Funnel OFF**):
+Publish the web portal privately to your tailnet with real Let's Encrypt HTTPS (`https://scanner.<your-tailnet>.ts.net`, automatic `wss://` WebSockets, unbuffered MJPEG streaming, and **Funnel OFF**):
 
 ```bash
 chmod +x scripts/setup_tailscale.sh
@@ -70,7 +70,7 @@ What this configures:
 ```text
 phone / browser (on tailnet) ──HTTPS :443──► tailscale serve (Funnel OFF) ──► card-scanner 127.0.0.1:8000
 ```
-- Make sure **MagicDNS** and **HTTPS Certificates** are enabled in your Tailscale Admin Console (`DNS` tab), and optionally **Disable key expiry** on the `ventuno-scanner` machine.
+- Make sure **MagicDNS** and **HTTPS Certificates** are enabled in your Tailscale Admin Console (`DNS` tab), and optionally **Disable key expiry** on the `scanner` machine.
 - To restrict the web app strictly to **Tailscale + localhost** (no open LAN port), launch with:
   ```bash
   card-scanner serve --tailscale-only --port 8000

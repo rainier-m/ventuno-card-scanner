@@ -4,7 +4,7 @@
 # - Real Let's Encrypt HTTPS on port 443 -> http://127.0.0.1:8000 (supports wss:// WebSockets + MJPEG)
 set -euo pipefail
 
-TS_HOSTNAME="${TS_HOSTNAME:-ventuno-scanner}"
+TS_HOSTNAME="${TS_HOSTNAME:-scanner}"
 SCANNER_PORT="${SCANNER_PORT:-8000}"
 
 if ! command -v tailscale >/dev/null 2>&1; then
