@@ -26,7 +26,7 @@ def _fts_query(raw: str, operator: str = "AND") -> str:
     if not tokens:
         return ""
     if operator == "OR":
-        usable = [t for t in tokens[:8] if len(t) >= 3]
+        usable = [t for t in tokens[:8] if len(t) >= 3 and any(ch.isalpha() for ch in t)]
         if not usable:
             usable = tokens[:8]
         return " OR ".join(f'"{t}"*' for t in usable)
@@ -260,10 +260,10 @@ class CatalogDB:
         with self._lock:
             rows = self._run_fts(game_id, _fts_query(q_clean, "AND"), limit)
             if not rows:
-                # Recover from single-token OCR typos (e.g. "Sol R1ng") via OR query
+                # Recover from single-token OCR typos / stray mana digits via OR query with wider candidate pool
                 or_q = _fts_query(q_clean, "OR")
-                if " OR " in or_q:
-                    rows = self._run_fts(game_id, or_q, limit)
+                if or_q:
+                    rows = self._run_fts(game_id, or_q, max(limit, 120))
             if not rows:
                 like = f"%{q_clean.lower()}%"
                 rows = self._conn.execute(

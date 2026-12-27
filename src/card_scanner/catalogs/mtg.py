@@ -26,9 +26,9 @@ class MagicAdapter(CatalogAdapter):
 
     def roi_profile(self) -> list[RoiBox]:
         return [
-            RoiBox("title", 0.05, 0.035, 0.84, 0.13),
-            RoiBox("type_line", 0.05, 0.545, 0.88, 0.63),
-            RoiBox("collector", 0.03, 0.90, 0.52, 0.985),
+            RoiBox("title", 0.04, 0.035, 0.78, 0.13),
+            RoiBox("type_line", 0.04, 0.545, 0.88, 0.63),
+            RoiBox("collector", 0.02, 0.90, 0.52, 0.99),
         ]
 
     def parse_ocr_lines(
@@ -42,7 +42,8 @@ class MagicAdapter(CatalogAdapter):
         title = roi_texts.get("title", "").strip()
         if not title and raw_lines:
             title = raw_lines[0]
-        # Strip trailing mana symbols or stray digits if OCR grabbed cost icons
+        # Strip stray mana cost digits/symbols at start or end of title bar
+        title = re.sub(r"^\d{1,2}\s+", "", title).strip()
         title = re.sub(r"\s+[0-9WUBRGCX\{\}\/]+$", "", title).strip()
 
         type_line = roi_texts.get("type_line", "").strip()

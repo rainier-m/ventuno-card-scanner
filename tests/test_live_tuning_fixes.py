@@ -93,3 +93,79 @@ def test_app_js_refreshes_live_diagnostics_and_active_tabs():
     js_src = Path("src/card_scanner/web/static/app.js").read_text(encoding="utf-8")
     assert "lastDiagKey" in js_src
     assert 'activeTab === "review"' in js_src
+
+
+def test_rapidocr_sorts_detections_left_to_right_on_same_line():
+    from card_scanner.vision.ocr import sort_ocr_results
+
+    # Simulates RapidOCR returning boxes right-to-left on a single title line:
+    # "3" (x=520), "Survivor" (x=280), "thes" (x=180), "Thalia," (x=40)
+    raw = [
+        ([[520, 20], [560, 20], [560, 55], [520, 55]], "3", 0.99),
+        ([[280, 22], [430, 22], [430, 54], [280, 54]], "Survivor", 0.98),
+        ([[180, 24], [260, 24], [260, 52], [180, 52]], "thes", 0.95),
+        ([[40, 20], [165, 20], [165, 55], [40, 55]], "Thalia,", 0.99),
+    ]
+    ordered = sort_ocr_results(raw)
+    assert [text for text, _ in ordered] == ["Thalia,", "thes", "Survivor", "3"]
+
+
+def test_matcher_picks_thalia_the_survivor_over_survivor_token_even_with_ocr_typo(tmp_data_dir: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    cards = [
+        CardRecord(
+            game_id="mtg",
+            printing_id="tc18-12",
+            name="Survivor",
+            set_code="tc18",
+            set_name="Commander 2018 Tokens",
+            collector_number="12",
+            card_type="Token Creature — Survivor",
+        ),
+        CardRecord(
+            game_id="mtg",
+            printing_id="hou-64",
+            name="Grisly Survivor",
+            set_code="hou",
+            collector_number="64",
+            card_type="Creature — Minotaur Warrior",
+        ),
+        CardRecord(
+            game_id="mtg",
+            printing_id="fra-205",
+            name="Thalia, the Survivor",
+            set_code="fra",
+            set_name="Reality Fracture",
+            collector_number="205",
+            card_type="Legendary Creature — Human Soldier",
+            price_usd=0.20,
+        ),
+        CardRecord(
+            game_id="mtg",
+            printing_id="fra-296",
+            name="Thalia, the Survivor",
+            set_code="fra",
+            set_name="Reality Fracture",
+            collector_number="296",
+            card_type="Legendary Creature — Human Soldier",
+            price_usd=0.56,
+        ),
+    ]
+    db.upsert_cards(cards)
+    matcher = CardMatcher(db, ThumbnailCache(tmp_data_dir / "thumbs", db, enabled=False))
+
+    # Exact OCR output from Ventuno Q on Thalia, the Survivor (FRA #0205)!
+    ext = OcrExtraction(
+        game_id="mtg",
+        title_text="3 thes Survivor Thalia,",
+        set_code=None,
+        collector_number="0205",
+        type_line="Legendary Creature Human Soldier",
+        raw_lines=["3", "thes", "Survivor", "Thalia,", "Legendary", "Creature", "Human", "Soldier", "0205"],
+        ocr_confidence=0.9755,
+    )
+    res = matcher.match("mtg", ext)
+    assert res.decision == "auto_accept"
+    assert res.matched_card is not None
+    assert res.matched_card.printing_id == "fra-205"
+    assert res.matched_card.name == "Thalia, the Survivor"

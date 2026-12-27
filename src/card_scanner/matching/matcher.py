@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from rapidfuzz import fuzz
 
@@ -13,16 +14,25 @@ from card_scanner.storage.catalog_db import CatalogDB, normalize_collector
 from card_scanner.vision.detector import DetectedCard
 
 
+def _clean_title_for_match(text: str) -> str:
+    cleaned = text.strip().lower()
+    # Strip stray leading/trailing mana cost digits (e.g. "3 thes survivor thalia,")
+    cleaned = re.sub(r"^\d{1,2}\s+", "", cleaned)
+    cleaned = re.sub(r"\s+\d{1,2}$", "", cleaned)
+    return cleaned.strip()
+
+
 def _name_similarity(query: str, target: str) -> float:
-    q = query.strip().lower()
+    q = _clean_title_for_match(query)
     t = target.strip().lower()
     if not q or not t:
         return 0.0
     if q == t:
         return 1.0
+    # Use token_sort_ratio (order-invariant without letting 1-word tokens like "Survivor" score 1.0!)
     r_full = fuzz.ratio(q, t) / 100.0
-    r_token = fuzz.token_set_ratio(q, t) / 100.0
-    return float(0.6 * r_full + 0.4 * r_token)
+    r_sort = fuzz.token_sort_ratio(q, t) / 100.0
+    return float(max(r_sort, 0.5 * r_full + 0.5 * r_sort))
 
 
 class CardMatcher:
@@ -90,6 +100,7 @@ class CardMatcher:
         ext_set = (extraction.set_code or "").strip().lower()
         ext_col = normalize_collector(extraction.collector_number or "")
 
+        is_token_ocr = "token" in (extraction.type_line or "").lower()
         scored: list[CandidateMatch] = []
         for card in raw_cards:
             n_score = _name_similarity(extraction.title_text, card.name)
@@ -98,19 +109,24 @@ class CardMatcher:
                 for line in extraction.raw_lines[:4]:
                     n_score = max(n_score, _name_similarity(line, card.name))
 
+            # Penalize Token cards when the scanned card's type line is clearly a non-token card
+            if not is_token_ocr and card.card_type.lower().startswith("token"):
+                n_score = max(0.0, n_score - 0.12)
+
             set_match = bool(ext_set and card.set_code.lower() == ext_set)
             col_match = bool(ext_col and normalize_collector(card.collector_number) == ext_col)
             if set_match and col_match:
                 c_bonus = 0.15
-            elif col_match and n_score >= 0.95:
-                # Exact collector number (e.g. "87" vs promo "87p") cleanly breaks ties on identical art
+            elif col_match and n_score >= self.name_threshold:
+                # Exact collector number (e.g. "205" vs "296", or "87" vs "87p") cleanly breaks ties
                 c_bonus = 0.06
             elif set_match or col_match:
                 c_bonus = 0.04
             else:
                 c_bonus = 0.0
 
-            base_score = min(1.0, n_score + c_bonus)
+            # Keep score uncapped during ranking/margin math so collector bonuses aren't clipped at 1.0
+            base_score = n_score + c_bonus
             scored.append(
                 CandidateMatch(
                     card=card,
@@ -122,15 +138,29 @@ class CardMatcher:
 
         scored.sort(key=lambda m: (m.score, m.name_score, m.collector_bonus), reverse=True)
 
+        def _top_candidates() -> list[CandidateMatch]:
+            out: list[CandidateMatch] = []
+            for c in scored[:5]:
+                out.append(
+                    CandidateMatch(
+                        card=c.card,
+                        score=round(min(1.0, c.score), 4),
+                        name_score=c.name_score,
+                        visual_score=c.visual_score,
+                        collector_bonus=c.collector_bonus,
+                    )
+                )
+            return out
+
         # Check sharpness gate (still return top-5 candidates for easy review)
         if detected is not None and detected.sharpness < self.min_sharpness:
             return MatchResult(
                 game_id=game_id,
                 decision="needs_review",
                 reason="blurry_frame",
-                confidence=scored[0].score,
+                confidence=round(min(1.0, scored[0].score), 4),
                 matched_card=None,
-                candidates=scored[:5],
+                candidates=_top_candidates(),
                 extraction=extraction,
             )
 
@@ -142,9 +172,9 @@ class CardMatcher:
                     game_id=game_id,
                     decision="needs_review",
                     reason="low_name_score",
-                    confidence=top.score,
+                    confidence=round(min(1.0, top.score), 4),
                     matched_card=None,
-                    candidates=scored[:5],
+                    candidates=_top_candidates(),
                     extraction=extraction,
                 )
 
@@ -195,9 +225,9 @@ class CardMatcher:
                 game_id=game_id,
                 decision="needs_review",
                 reason="ambiguous_printing",
-                confidence=top.score,
+                confidence=round(min(1.0, top.score), 4),
                 matched_card=None,
-                candidates=scored[:5],
+                candidates=_top_candidates(),
                 extraction=extraction,
             )
 
@@ -208,9 +238,9 @@ class CardMatcher:
                     game_id=game_id,
                     decision="needs_review",
                     reason="ambiguous_printing",
-                    confidence=top.score,
+                    confidence=round(min(1.0, top.score), 4),
                     matched_card=None,
-                    candidates=scored[:5],
+                    candidates=_top_candidates(),
                     extraction=extraction,
                 )
 
@@ -218,8 +248,8 @@ class CardMatcher:
             game_id=game_id,
             decision="auto_accept",
             reason="confident_match",
-            confidence=min(1.0, top.score),
+            confidence=round(min(1.0, top.score), 4),
             matched_card=top.card,
-            candidates=scored[:5],
+            candidates=_top_candidates(),
             extraction=extraction,
         )
