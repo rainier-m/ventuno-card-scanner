@@ -8,6 +8,7 @@
     activeTab: "scan",
     lastScan: null,
     lastReview: null,
+    reassignScan: null,
     lastDiagnostics: null,
     lastDiagKey: null,
     lastReviewCount: -1,
@@ -622,10 +623,12 @@
         <td>${escapeHtml(s.finish)}</td>
         <td>${s.price_usd != null ? "$" + Number(s.price_usd).toFixed(2) : "—"}</td>
         <td style="white-space:nowrap;">
+          <button class="btn btn-sm col-fix" title="Fix / reassign this scan to another card">Fix</button>
           <button class="btn btn-sm col-add-binder" title="Add to active binder">+ Binder</button>
           <button class="btn btn-danger btn-sm col-del" title="Delete scan">×</button>
         </td>
       `;
+      tr.querySelector(".col-fix").addEventListener("click", () => openReassignModal(s));
       tr.querySelector(".col-add-binder").addEventListener("click", () => addScanIdToActiveBinder(s.id, s.finish));
       tr.querySelector(".col-del").addEventListener("click", async () => {
         await api(`/api/collection/${s.id}`, { method: "DELETE" });
@@ -789,6 +792,100 @@
     state.lastScan = updated;
     showToast(`Finish updated to ${updated.finish}`);
   });
+
+  function closeReassignModal() {
+    state.reassignScan = null;
+    $("reassign-modal").classList.add("hidden");
+    $("reassign-results").innerHTML = "";
+    $("reassign-search").value = "";
+  }
+
+  function openReassignModal(scan) {
+    if (!scan) return;
+    state.reassignScan = scan;
+    $("reassign-current-name").textContent = scan.name;
+    $("reassign-current-meta").textContent = `Currently: ${(scan.game_id || "").toUpperCase()} · ${(scan.set_code || "").toUpperCase()} #${scan.collector_number || "—"} (${scan.finish || "nonfoil"})`;
+    $("reassign-game").value = scan.game_id || "mtg";
+    $("reassign-finish").value = scan.finish || "nonfoil";
+    if (scan.image_path) {
+      $("reassign-img").src = `/api/scans/${encodeURIComponent(scan.image_path)}`;
+      $("reassign-img").classList.remove("hidden");
+    } else {
+      $("reassign-img").classList.add("hidden");
+    }
+    $("reassign-results").innerHTML = '<p class="subtle">Type at least 2 characters to search the catalog...</p>';
+    $("reassign-search").value = "";
+    $("reassign-modal").classList.remove("hidden");
+    $("reassign-search").focus();
+  }
+
+  async function runReassignSearch() {
+    if (!state.reassignScan) return;
+    const q = $("reassign-search").value.trim();
+    const box = $("reassign-results");
+    if (q.length < 2) {
+      box.innerHTML = '<p class="subtle">Type at least 2 characters to search the catalog...</p>';
+      return;
+    }
+    const gid = $("reassign-game").value || "mtg";
+    const res = await api(`/api/catalog/search?game_id=${encodeURIComponent(gid)}&q=${encodeURIComponent(q)}&limit=15`);
+    box.innerHTML = "";
+    if (!res.items.length) {
+      box.innerHTML = '<p class="subtle">No matching cards found in catalog.</p>';
+      return;
+    }
+    res.items.forEach((c) => {
+      const b = document.createElement("button");
+      b.className = "btn cand-btn";
+      const price = c.price_usd != null ? ` · $${Number(c.price_usd).toFixed(2)}` : "";
+      b.innerHTML = `<span>${escapeHtml(c.name)} (${escapeHtml((c.set_code || "").toUpperCase())} #${escapeHtml(c.collector_number)})</span><span>${escapeHtml(c.set_name || "")}${escapeHtml(price)}</span>`;
+      b.addEventListener("click", async () => {
+        const targetId = state.reassignScan.id;
+        const fin = $("reassign-finish").value || "nonfoil";
+        const updated = await api(`/api/collection/${targetId}/reassign`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ game_id: c.game_id, printing_id: c.printing_id, finish: fin }),
+        });
+        closeReassignModal();
+        if (state.lastScan && state.lastScan.id === updated.id) {
+          renderLastScan(updated);
+        }
+        showToast(
+          updated.training_sample_saved
+            ? `Reassigned to ${updated.name} & saved training sample!`
+            : `Reassigned to ${updated.name}`
+        );
+        await hydrateLatestScan();
+        if (state.activeTab === "collection") loadCollection();
+        refreshStatus();
+      });
+      box.appendChild(b);
+    });
+  }
+
+  async function reopenScanToReview(scan) {
+    if (!scan) return;
+    const review = await api(`/api/collection/${scan.id}/reopen-review`, { method: "POST" });
+    closeReassignModal();
+    if (state.lastScan && state.lastScan.id === scan.id) {
+      state.lastScan = null;
+    }
+    renderLastReview(review);
+    showToast(`Moved "${scan.name}" back to Review Queue`);
+    await hydrateLatestScan();
+    if (state.activeTab === "collection") loadCollection();
+    if (state.activeTab === "review") loadReview();
+    refreshStatus();
+  }
+
+  $("last-fix-btn").addEventListener("click", () => openReassignModal(state.lastScan));
+  $("last-reopen-btn").addEventListener("click", () => reopenScanToReview(state.lastScan));
+  $("reassign-close-btn").addEventListener("click", closeReassignModal);
+  $("reassign-cancel-btn").addEventListener("click", closeReassignModal);
+  $("reassign-search").addEventListener("input", runReassignSearch);
+  $("reassign-game").addEventListener("change", runReassignSearch);
+  $("reassign-reopen-btn").addEventListener("click", () => reopenScanToReview(state.reassignScan));
 
   $("last-save-sample-btn").addEventListener("click", async () => {
     if (!state.lastScan) return;

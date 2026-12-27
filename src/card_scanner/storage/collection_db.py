@@ -244,6 +244,83 @@ class CollectionDB:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def reassign_scan(
+        self,
+        scan_id: int,
+        chosen: CardRecord,
+        finish: str | None = None,
+    ) -> ScanRecord | None:
+        """Replace a mistaken scan's matched card in place, preserving its scan crop and session."""
+        with self._lock:
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT * FROM scanned_cards WHERE id = ?", (scan_id,)
+                ).fetchone()
+                if not row:
+                    return None
+                new_finish = finish if finish is not None else row["finish"]
+                self._conn.execute(
+                    """
+                    UPDATE scanned_cards
+                    SET game_id = ?, printing_id = ?, name = ?, set_code = ?, set_name = ?,
+                        collector_number = ?, finish = ?, confidence = 1.0, price_usd = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        chosen.game_id,
+                        chosen.printing_id,
+                        chosen.name,
+                        chosen.set_code,
+                        chosen.set_name,
+                        chosen.collector_number,
+                        new_finish,
+                        chosen.price_usd,
+                        scan_id,
+                    ),
+                )
+                updated = self._conn.execute(
+                    "SELECT * FROM scanned_cards WHERE id = ?", (scan_id,)
+                ).fetchone()
+                return self._row_to_scan(updated)
+
+    def reopen_scan_to_review(
+        self,
+        scan_id: int,
+        reason: str = "manual_reopen",
+    ) -> ReviewItem | None:
+        """Undo a confirmed scan back into the pending Review Queue while keeping its scan crop."""
+        now = utc_now_iso()
+        with self._lock:
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT * FROM scanned_cards WHERE id = ?", (scan_id,)
+                ).fetchone()
+                if not row:
+                    return None
+                note = f"Reopened from: {row['name']} ({row['set_code'].upper()} #{row['collector_number']})"
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO review_queue (
+                        session_id, game_id, reason, raw_ocr_text, confidence,
+                        image_path, candidates_json, status, stack_index, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, '[]', 'pending', NULL, ?)
+                    """,
+                    (
+                        row["session_id"],
+                        row["game_id"],
+                        reason,
+                        note,
+                        row["confidence"],
+                        row["image_path"],
+                        now,
+                    ),
+                )
+                self._conn.execute("DELETE FROM scanned_cards WHERE id = ?", (scan_id,))
+                rev_row = self._conn.execute(
+                    "SELECT * FROM review_queue WHERE id = ?", (cur.lastrowid,)
+                ).fetchone()
+                return self._row_to_review(rev_row)
+
     @staticmethod
     def _row_to_review(r: sqlite3.Row) -> ReviewItem:
         raw_cands = json.loads(r["candidates_json"])

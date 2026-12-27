@@ -279,3 +279,77 @@ def test_mtg_token_leviathan_t0006_fra_maps_to_tfra_and_auto_accepts(tmp_data_di
     assert res.matched_card is not None
     assert res.matched_card.printing_id == "tfra-6"
     assert res.matched_card.set_code == "tfra"
+
+
+def test_reassign_and_reopen_after_bad_review_preserves_image_and_saves_sample(tmp_path: Path):
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    cfg.trigger.retry_delay_ms = 0
+    cfg.trigger.burst_frames = 1
+    cfg.matching.lazy_thumb_cache = False
+    cfg.matching.min_sharpness = 5.0
+
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="vow-195",
+                name="Cultivator Colossus",
+                set_code="vow",
+                set_name="Innistrad: Crimson Vow",
+                collector_number="195",
+                price_usd=6.36,
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-437",
+                name="Carnivorous Cultivator // Enroot",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="437",
+                price_usd=0.80,
+            ),
+        ]
+    )
+    collection_db = CollectionDB(cfg.collection_db_path)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[_make_card_frame()]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry([MagicAdapter()]),
+        VisionPipeline(ocr_backend=_StubOcr([("blurry", 0.2)])),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False), min_sharpness=5.0),
+    )
+    app = create_app(engine, cfg, start_engine=False)
+    client = TestClient(app)
+
+    # 1. Scan goes to review, user accidentally picks Cultivator Colossus
+    trig = client.post("/api/scan/trigger").json()
+    rev_id = trig["review"]["id"]
+    bad_scan = client.post(
+        f"/api/review/{rev_id}/resolve",
+        json={"game_id": "mtg", "printing_id": "vow-195", "finish": "foil"},
+    ).json()
+    assert bad_scan["name"] == "Cultivator Colossus"
+    orig_image = bad_scan["image_path"]
+
+    # 2. Direct Fix / Reassign in place to Carnivorous Cultivator // Enroot (FRA #437)
+    fixed = client.post(
+        f"/api/collection/{bad_scan['id']}/reassign",
+        json={"game_id": "mtg", "printing_id": "fra-437", "finish": "foil"},
+    ).json()
+    assert fixed["id"] == bad_scan["id"]
+    assert fixed["name"] == "Carnivorous Cultivator // Enroot"
+    assert fixed["set_code"] == "fra"
+    assert fixed["collector_number"] == "437"
+    assert fixed["image_path"] == orig_image
+    assert fixed["training_sample_saved"] is True
+
+    # 3. Reopen back to Review Queue removes it from scanned_cards and restores a pending review with same image
+    reopened = client.post(f"/api/collection/{fixed['id']}/reopen-review").json()
+    assert reopened["status"] == "pending"
+    assert reopened["image_path"] == orig_image
+    assert "Carnivorous Cultivator // Enroot" in reopened["raw_ocr_text"]
+    assert client.get("/api/collection").json()["items"] == []
+    assert len(client.get("/api/review").json()["items"]) == 1

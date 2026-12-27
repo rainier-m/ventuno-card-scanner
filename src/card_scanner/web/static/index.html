@@ -93,6 +93,8 @@
                     <option value="etched">Etched</option>
                     <option value="promo">Promo</option>
                   </select>
+                  <button id="last-fix-btn" class="btn btn-sm" title="Search catalog and reassign this scan to the correct card">Fix / Reassign</button>
+                  <button id="last-reopen-btn" class="btn btn-sm" title="Move this scan back to the Review Queue">Back to Review</button>
                   <button id="last-save-sample-btn" class="btn btn-sm" title="Save lossless raw + high-res crop + ROI training bundle">Save Sample</button>
                   <button id="last-undo-btn" class="btn btn-danger btn-sm">Undo</button>
                 </div>
@@ -324,6 +326,41 @@
       </div>
     </section>
   </main>
+
+  <div id="reassign-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h2 id="reassign-title">Fix / Reassign Scanned Card</h2>
+        <button id="reassign-close-btn" class="btn btn-sm">×</button>
+      </div>
+      <div class="last-card" style="margin-bottom:10px;">
+        <img id="reassign-img" alt="Scan crop preview" />
+        <div class="last-card-meta">
+          <h3 id="reassign-current-name"></h3>
+          <p id="reassign-current-meta" class="subtle"></p>
+          <div class="inline-controls">
+            <select id="reassign-game">
+              <option value="mtg">Magic: The Gathering</option>
+              <option value="cyberpunk">Cyberpunk TCG</option>
+              <option value="sorcery">Sorcery: Contested Realm</option>
+            </select>
+            <select id="reassign-finish">
+              <option value="nonfoil">Non-Foil</option>
+              <option value="foil">Foil</option>
+              <option value="etched">Etched</option>
+              <option value="promo">Promo</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <input type="search" id="reassign-search" style="width:100%;" placeholder="Search correct card name (e.g. Carnivorous Cultivator)..." />
+      <div id="reassign-results" class="cand-list" style="margin-top:10px;max-height:240px;overflow-y:auto;"></div>
+      <div class="action-row" style="justify-content:space-between;">
+        <button id="reassign-reopen-btn" class="btn btn-sm">Send Back to Review Queue</button>
+        <button id="reassign-cancel-btn" class="btn btn-sm">Cancel</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>

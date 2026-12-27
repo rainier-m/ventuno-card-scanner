@@ -45,6 +45,13 @@ class ScanPatch(BaseModel):
     quantity: int | None = Field(default=None, ge=1)
 
 
+class ScanReassignBody(BaseModel):
+    game_id: str
+    printing_id: str
+    finish: FinishType | None = None
+    binder_id: int | None = None
+
+
 class ReviewResolveBody(BaseModel):
     game_id: str
     printing_id: str
@@ -196,6 +203,37 @@ def build_router(
         if not ok:
             raise HTTPException(status_code=404, detail="Scan not found")
         return {"deleted": True, "id": scan_id}
+
+    @router.post("/api/collection/{scan_id}/reassign")
+    def reassign_scan(scan_id: int, body: ScanReassignBody) -> dict:
+        chosen = engine.catalog_db.get_card(body.game_id, body.printing_id)
+        if chosen is None:
+            raise HTTPException(status_code=404, detail="Chosen card not found in catalog")
+        updated = engine.collection_db.reassign_scan(scan_id, chosen, finish=body.finish)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        sample_path = engine.save_training_sample_for_scan(updated)
+        binder_item = None
+        if body.binder_id is not None:
+            try:
+                binder_item = engine.collection_db.add_scan_to_binder(
+                    body.binder_id, updated, quantity=1, finish=updated.finish
+                )
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Selected binder not found")
+        ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": updated.model_dump()})
+        result = updated.model_dump()
+        result["training_sample_saved"] = sample_path is not None
+        result["binder_item"] = binder_item.model_dump() if binder_item is not None else None
+        return result
+
+    @router.post("/api/collection/{scan_id}/reopen-review")
+    def reopen_scan_to_review(scan_id: int) -> dict:
+        review = engine.collection_db.reopen_scan_to_review(scan_id)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        ws_hub.broadcast_threadsafe({"type": "scan_review", "review": review.model_dump()})
+        return review.model_dump()
 
     @router.post("/api/collection/{scan_id}/save-sample")
     def save_scan_as_training_sample(scan_id: int) -> dict:
