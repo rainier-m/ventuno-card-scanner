@@ -265,54 +265,57 @@ class CollectionDB:
         finish: str = "nonfoil",
     ) -> ScanRecord:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM review_queue WHERE id = ?", (review_id,)
-            ).fetchone()
-            if not row:
-                raise KeyError(f"Review item {review_id} not found")
-            self._conn.execute(
-                "UPDATE review_queue SET status = 'resolved' WHERE id = ?",
-                (review_id,),
-            )
-            scan = ScanRecord(
-                session_id=row["session_id"],
-                game_id=chosen.game_id,
-                printing_id=chosen.printing_id,
-                name=chosen.name,
-                set_code=chosen.set_code,
-                set_name=chosen.set_name,
-                collector_number=chosen.collector_number,
-                finish=finish,
-                quantity=1,
-                confidence=1.0,
-                price_usd=chosen.price_usd,
-                image_path=row["image_path"],
-            )
-            cur = self._conn.execute(
-                """
-                INSERT INTO scanned_cards (
-                    session_id, game_id, printing_id, name, set_code, set_name,
-                    collector_number, finish, quantity, confidence, price_usd, image_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    scan.session_id,
-                    scan.game_id,
-                    scan.printing_id,
-                    scan.name,
-                    scan.set_code,
-                    scan.set_name,
-                    scan.collector_number,
-                    scan.finish,
-                    scan.quantity,
-                    scan.confidence,
-                    scan.price_usd,
-                    scan.image_path,
-                    scan.created_at,
-                ),
-            )
-            self._conn.commit()
-            return scan.model_copy(update={"id": cur.lastrowid})
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT * FROM review_queue WHERE id = ? AND status = 'pending'",
+                    (review_id,),
+                ).fetchone()
+                if not row:
+                    raise KeyError(f"Pending review item {review_id} not found")
+                upd = self._conn.execute(
+                    "UPDATE review_queue SET status = 'resolved' WHERE id = ? AND status = 'pending'",
+                    (review_id,),
+                )
+                if upd.rowcount != 1:
+                    raise KeyError(f"Pending review item {review_id} already resolved or discarded")
+                scan = ScanRecord(
+                    session_id=row["session_id"],
+                    game_id=chosen.game_id,
+                    printing_id=chosen.printing_id,
+                    name=chosen.name,
+                    set_code=chosen.set_code,
+                    set_name=chosen.set_name,
+                    collector_number=chosen.collector_number,
+                    finish=finish,
+                    quantity=1,
+                    confidence=1.0,
+                    price_usd=chosen.price_usd,
+                    image_path=row["image_path"],
+                )
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO scanned_cards (
+                        session_id, game_id, printing_id, name, set_code, set_name,
+                        collector_number, finish, quantity, confidence, price_usd, image_path, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        scan.session_id,
+                        scan.game_id,
+                        scan.printing_id,
+                        scan.name,
+                        scan.set_code,
+                        scan.set_name,
+                        scan.collector_number,
+                        scan.finish,
+                        scan.quantity,
+                        scan.confidence,
+                        scan.price_usd,
+                        scan.image_path,
+                        scan.created_at,
+                    ),
+                )
+                return scan.model_copy(update={"id": cur.lastrowid})
 
     def discard_review_item(self, review_id: int) -> bool:
         with self._lock:

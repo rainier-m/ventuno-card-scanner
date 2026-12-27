@@ -68,17 +68,41 @@ class ThumbnailCache:
         max_candidates: int = 15,
         timeout_s: float = 3.0,
         min_request_interval_s: float = 0.0,
+        offline_cooldown_s: float = 30.0,
     ) -> None:
         self.thumbs_dir = Path(thumbs_dir)
         self.catalog_db = catalog_db
         self._external_client = client
+        self._owned_client: httpx.Client | None = None
         self.enabled = enabled
         self.max_candidates = max_candidates
         self.timeout_s = timeout_s
         self.min_request_interval_s = min_request_interval_s
+        self.offline_cooldown_s = offline_cooldown_s
         self._last_fetch_ts = 0.0
+        self._offline_until_ts = 0.0
 
-    def get_or_fetch_signature(self, card: CardRecord) -> VisualSignature | None:
+    def _get_client(self) -> httpx.Client:
+        if self._external_client is not None:
+            return self._external_client
+        if self._owned_client is None:
+            self._owned_client = httpx.Client(
+                timeout=httpx.Timeout(self.timeout_s, connect=self.timeout_s),
+                headers={"User-Agent": "VentunoCardScanner/0.1"},
+                follow_redirects=True,
+            )
+        return self._owned_client
+
+    def close(self) -> None:
+        if self._owned_client is not None:
+            self._owned_client.close()
+            self._owned_client = None
+
+    def get_or_fetch_signature(
+        self,
+        card: CardRecord,
+        deadline: float | None = None,
+    ) -> VisualSignature | None:
         cached = self.catalog_db.get_visual_hash(card.game_id, card.printing_id)
         if cached is not None:
             return cached["dhash"], cached["phash"], list(cached["color_hist"])
@@ -97,17 +121,18 @@ class ThumbnailCache:
         if not self.enabled or not card.image_uri:
             return None
 
+        now = time.monotonic()
+        if now < self._offline_until_ts:
+            return None
+        if deadline is not None and now >= deadline:
+            return None
+
         if self.min_request_interval_s > 0:
-            elapsed = time.monotonic() - self._last_fetch_ts
+            elapsed = now - self._last_fetch_ts
             if elapsed < self.min_request_interval_s:
                 time.sleep(self.min_request_interval_s - elapsed)
 
-        owns_client = self._external_client is None
-        http = self._external_client or httpx.Client(
-            timeout=httpx.Timeout(self.timeout_s, connect=self.timeout_s),
-            headers={"User-Agent": "VentunoCardScanner/0.1"},
-            follow_redirects=True,
-        )
+        http = self._get_client()
         try:
             self._last_fetch_ts = time.monotonic()
             resp = http.get(card.image_uri)
@@ -124,8 +149,9 @@ class ThumbnailCache:
                 card.game_id, card.printing_id, sig[0], sig[1], sig[2], str(local_path)
             )
             return sig
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError):
+            # Trip offline circuit breaker so subsequent candidates don't stall on dead Wi-Fi
+            self._offline_until_ts = time.monotonic() + self.offline_cooldown_s
+            return None
         except Exception:
             return None
-        finally:
-            if owns_client:
-                http.close()

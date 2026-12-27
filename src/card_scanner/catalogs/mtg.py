@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
-from typing import Sequence
+import tempfile
+from pathlib import Path
+from typing import Iterator, Sequence
 
 import httpx
 
@@ -100,49 +103,101 @@ class MagicAdapter(CatalogAdapter):
             meta_resp.raise_for_status()
             download_uri = meta_resp.json()["download_uri"]
 
-            bulk_resp = http.get(download_uri)
-            bulk_resp.raise_for_status()
-            items = bulk_resp.json()
+            with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                with http.stream("GET", download_uri) as bulk_resp:
+                    bulk_resp.raise_for_status()
+                    for chunk in bulk_resp.iter_bytes(chunk_size=1024 * 256):
+                        tmp.write(chunk)
 
             total = 0
             batch: list[CardRecord] = []
-            for item in items:
-                if item.get("digital"):
-                    continue
-                image_uri = None
-                if isinstance(item.get("image_uris"), dict):
-                    image_uri = item["image_uris"].get("small") or item["image_uris"].get("normal")
-                elif isinstance(item.get("card_faces"), list) and item["card_faces"]:
-                    face_uris = item["card_faces"][0].get("image_uris") or {}
-                    image_uri = face_uris.get("small") or face_uris.get("normal")
+            try:
+                for item in _iter_json_array(tmp_path):
+                    if item.get("digital"):
+                        continue
+                    image_uri = None
+                    if isinstance(item.get("image_uris"), dict):
+                        image_uri = item["image_uris"].get("small") or item["image_uris"].get("normal")
+                    elif isinstance(item.get("card_faces"), list) and item["card_faces"]:
+                        face_uris = item["card_faces"][0].get("image_uris") or {}
+                        image_uri = face_uris.get("small") or face_uris.get("normal")
 
-                prices = item.get("prices") or {}
-                price_raw = prices.get("usd") or prices.get("usd_foil")
-                price_usd = float(price_raw) if price_raw not in (None, "") else None
+                    prices = item.get("prices") or {}
+                    price_raw = prices.get("usd") or prices.get("usd_foil")
+                    price_usd = float(price_raw) if price_raw not in (None, "") else None
 
-                batch.append(
-                    CardRecord(
-                        game_id=self.game_id,
-                        printing_id=str(item["id"]),
-                        oracle_id=str(item.get("oracle_id") or item["id"]),
-                        name=str(item.get("name", "")).strip(),
-                        set_code=str(item.get("set", "")).lower(),
-                        set_name=str(item.get("set_name", "")),
-                        collector_number=str(item.get("collector_number", "")),
-                        rarity=str(item.get("rarity", "")),
-                        card_type=str(item.get("type_line", "")),
-                        colors=list(item.get("colors") or []),
-                        finishes=list(item.get("finishes") or ["nonfoil"]),
-                        price_usd=price_usd,
-                        image_uri=image_uri,
+                    batch.append(
+                        CardRecord(
+                            game_id=self.game_id,
+                            printing_id=str(item["id"]),
+                            oracle_id=str(item.get("oracle_id") or item["id"]),
+                            name=str(item.get("name", "")).strip(),
+                            set_code=str(item.get("set", "")).lower(),
+                            set_name=str(item.get("set_name", "")),
+                            collector_number=str(item.get("collector_number", "")),
+                            rarity=str(item.get("rarity", "")),
+                            card_type=str(item.get("type_line", "")),
+                            colors=list(item.get("colors") or []),
+                            finishes=list(item.get("finishes") or ["nonfoil"]),
+                            price_usd=price_usd,
+                            image_uri=image_uri,
+                        )
                     )
-                )
-                if len(batch) >= 2000:
+                    if len(batch) >= 2000:
+                        total += catalog_db.upsert_cards(batch)
+                        batch.clear()
+                if batch:
                     total += catalog_db.upsert_cards(batch)
-                    batch.clear()
-            if batch:
-                total += catalog_db.upsert_cards(batch)
-            return total
+                return total
+            finally:
+                tmp_path.unlink(missing_ok=True)
         finally:
             if owns_client:
                 http.close()
+
+
+def _iter_json_array(path: Path, chunk_size: int = 1024 * 512) -> Iterator[dict]:
+    """Incrementally yield objects from a large top-level JSON array without loading the whole file into RAM."""
+    decoder = json.JSONDecoder()
+    buf = ""
+    in_array = False
+    with path.open("r", encoding="utf-8") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            eof = chunk == ""
+            buf += chunk
+            pos = 0
+            n = len(buf)
+            if not in_array:
+                while pos < n and buf[pos].isspace():
+                    pos += 1
+                if pos < n and buf[pos] == "[":
+                    in_array = True
+                    pos += 1
+                elif eof:
+                    return
+                else:
+                    buf = buf[pos:]
+                    continue
+
+            while True:
+                while pos < n and buf[pos] in " \r\n\t,":
+                    pos += 1
+                if pos >= n:
+                    break
+                if buf[pos] == "]":
+                    return
+                try:
+                    obj, end = decoder.raw_decode(buf, pos)
+                except json.JSONDecodeError:
+                    if eof:
+                        raise
+                    break
+                if isinstance(obj, dict):
+                    yield obj
+                pos = end
+
+            buf = buf[pos:]
+            if eof:
+                return

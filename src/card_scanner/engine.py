@@ -57,6 +57,7 @@ class ScannerEngine:
 
         self._subscribers: list[EventCallback] = []
         self._lock = threading.RLock()
+        self._camera_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -104,10 +105,31 @@ class ScannerEngine:
             self.active_session_id = session_id
         self._emit({"type": "status_changed", "active_session_id": session_id})
 
+    def set_show_roi_overlay(self, enabled: bool) -> None:
+        with self._lock:
+            self.show_roi_overlay = bool(enabled)
+
+    def _safe_read_frame(self) -> np.ndarray | None:
+        with self._camera_lock:
+            return self.camera.read_frame()
+
+    def get_camera_controls(self):
+        with self._camera_lock:
+            return self.camera.get_controls()
+
+    def set_camera_control(self, name: str, value: int) -> bool:
+        with self._camera_lock:
+            return self.camera.set_control(name, value)
+
+    def save_camera_profile(self, path) -> None:
+        with self._camera_lock:
+            self.camera.save_profile(path)
+
     def start(self) -> None:
-        self.camera.open()
-        if self.config.camera.profile_path.exists():
-            self.camera.load_profile(self.config.camera.profile_path)
+        with self._camera_lock:
+            self.camera.open()
+            if self.config.camera.profile_path.exists():
+                self.camera.load_profile(self.config.camera.profile_path)
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run_loop, name="scanner-loop", daemon=True)
         self._thread.start()
@@ -115,17 +137,19 @@ class ScannerEngine:
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        self.camera.close()
+            self._thread.join(timeout=3.0)
+        with self._camera_lock:
+            self.camera.close()
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
-            frame = self.camera.read_frame()
+            frame = self._safe_read_frame()
             if frame is None:
                 time.sleep(0.05)
                 continue
 
             detected = detect_and_deskew(frame)
+            should_scan = False
             with self._lock:
                 self._latest_frame = frame
                 self._latest_detected = detected
@@ -134,24 +158,29 @@ class ScannerEngine:
                     "sharpness": round(detected.sharpness, 1) if detected else 0.0,
                     "glare_pct": round(detected.glare_pct, 1) if detected else 0.0,
                 }
-                auto = self.auto_scan
+                if self.auto_scan:
+                    ts_ms = time.monotonic() * 1000.0
+                    should_scan = self.trigger.update(
+                        frame,
+                        has_card=(detected is not None),
+                        timestamp_ms=ts_ms,
+                        card_crop=(detected.warped_bgr if detected is not None else None),
+                    )
 
-            if auto:
-                ts_ms = time.monotonic() * 1000.0
-                if self.trigger.update(frame, has_card=(detected is not None), timestamp_ms=ts_ms):
-                    burst = [frame]
-                    for _ in range(max(0, self.config.trigger.burst_frames - 1)):
-                        f2 = self.camera.read_frame()
-                        if f2 is not None:
-                            burst.append(f2)
-                    self.process_single_scan(burst)
+            if should_scan:
+                burst = [frame]
+                for _ in range(max(0, self.config.trigger.burst_frames - 1)):
+                    f2 = self._safe_read_frame()
+                    if f2 is not None:
+                        burst.append(f2)
+                self.process_single_scan(burst)
             time.sleep(0.03)
 
     def get_latest_frame(self) -> np.ndarray | None:
         with self._lock:
             if self._latest_frame is not None:
                 return self._latest_frame.copy()
-        return self.camera.read_frame()
+        return self._safe_read_frame()
 
     def get_metrics(self) -> dict[str, float | bool]:
         with self._lock:
@@ -165,7 +194,7 @@ class ScannerEngine:
             active_game = self.active_game
 
         if frame is None:
-            frame = self.camera.read_frame()
+            frame = self._safe_read_frame()
             if frame is None:
                 return None
             detected = detect_and_deskew(frame)
@@ -249,7 +278,7 @@ class ScannerEngine:
     def trigger_manual_scan(self, game_id: str | None = None) -> dict:
         frames: list[np.ndarray] = []
         for _ in range(max(1, self.config.trigger.burst_frames)):
-            f = self.camera.read_frame()
+            f = self._safe_read_frame()
             if f is not None:
                 frames.append(f)
         if not frames:
@@ -258,22 +287,39 @@ class ScannerEngine:
                 frames.append(latest)
         if not frames:
             return {"decision": "no_frame", "reason": "camera_unavailable"}
-        return self.process_single_scan(frames, game_id=game_id)
+        result = self.process_single_scan(frames, game_id=game_id)
+        if result.get("decision") in ("auto_accept", "needs_review"):
+            with self._lock:
+                det = detect_and_deskew(frames[-1])
+                self.trigger.mark_scanned(
+                    frames[-1], card_crop=(det.warped_bgr if det is not None else None)
+                )
+        return result
 
     def process_single_scan(
         self,
         frames: Sequence[np.ndarray],
         game_id: str | None = None,
     ) -> dict:
-        gid = game_id or self.active_game
+        with self._lock:
+            gid = game_id or self.active_game
+            session_id = self.active_session_id
         sharpest, _ = select_sharpest_frame(frames)
         detected, match_res = self._recognize_frame(sharpest, gid)
 
-        # Single fast micro-retry if blurry or low confidence
-        if match_res is None or match_res.decision == "needs_review":
+        # Single fast micro-retry if blurry or low confidence — skip when frame is already sharp & only ambiguous
+        should_retry = match_res is None or (
+            match_res.decision == "needs_review"
+            and not (
+                match_res.reason == "ambiguous_printing"
+                and detected is not None
+                and detected.sharpness >= self.config.matching.min_sharpness
+            )
+        )
+        if should_retry:
             if self.config.trigger.retry_delay_ms > 0:
                 time.sleep(self.config.trigger.retry_delay_ms / 1000.0)
-            retry_frame = self.camera.read_frame()
+            retry_frame = self._safe_read_frame()
             if retry_frame is not None:
                 retry_det, retry_res = self._recognize_frame(retry_frame, gid)
                 if retry_res is not None and (
@@ -291,7 +337,7 @@ class ScannerEngine:
             crop_name = self._save_crop(detected.warped_bgr, "scan")
             scan = self.collection_db.add_scan(
                 ScanRecord(
-                    session_id=self.active_session_id,
+                    session_id=session_id,
                     game_id=card.game_id,
                     printing_id=card.printing_id,
                     name=card.name,
@@ -322,7 +368,7 @@ class ScannerEngine:
             stack_idx = self.feeder.acknowledge_scan("needs_review")
         review = self.collection_db.add_review_item(
             ReviewItem(
-                session_id=self.active_session_id,
+                session_id=session_id,
                 game_id=match_res.game_id,
                 reason=match_res.reason,
                 raw_ocr_text=match_res.extraction.raw_text if match_res.extraction else "",

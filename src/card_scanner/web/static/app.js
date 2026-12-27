@@ -8,6 +8,15 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function escapeHtml(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function showToast(msg) {
     const el = $("toast");
     el.textContent = msg;
@@ -71,7 +80,7 @@
   function prependRecent(label, tag, ok = true) {
     const li = document.createElement("li");
     const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    li.innerHTML = `<span>${ts} · ${label}</span><span class="pill ${ok ? "ok" : "warn"}">${tag}</span>`;
+    li.innerHTML = `<span>${escapeHtml(ts)} · ${escapeHtml(label)}</span><span class="pill ${ok ? "ok" : "warn"}">${escapeHtml(tag)}</span>`;
     const list = $("recent-feed");
     list.prepend(li);
     while (list.children.length > 30) list.removeChild(list.lastChild);
@@ -137,14 +146,14 @@
         <div class="review-top">
           ${imgHtml}
           <div>
-            <span class="pill warn">${item.reason}</span>
-            <p class="subtle">Game: ${item.game_id.toUpperCase()} · ${Math.round(item.confidence * 100)}%</p>
-            <p class="subtle">OCR: ${item.raw_ocr_text || "(empty)"}</p>
+            <span class="pill warn">${escapeHtml(item.reason)}</span>
+            <p class="subtle">Game: ${escapeHtml((item.game_id || "").toUpperCase())} · ${Math.round((item.confidence || 0) * 100)}%</p>
+            <p class="subtle">OCR: ${escapeHtml(item.raw_ocr_text || "(empty)")}</p>
           </div>
         </div>
         <div class="cand-list"></div>
         <div class="inline-controls">
-          <input type="search" class="rev-search" placeholder="Manual search in ${item.game_id}..." />
+          <input type="search" class="rev-search" placeholder="Manual search in ${escapeHtml(item.game_id)}..." />
           <button class="btn btn-danger btn-sm rev-discard">Discard</button>
         </div>
         <div class="rev-search-results"></div>
@@ -153,7 +162,7 @@
       (item.candidates || []).forEach((c) => {
         const b = document.createElement("button");
         b.className = "btn cand-btn";
-        b.innerHTML = `<span>${c.card.name} (${c.card.set_code.toUpperCase()} #${c.card.collector_number})</span><span>${Math.round(c.score * 100)}%</span>`;
+        b.innerHTML = `<span>${escapeHtml(c.card.name)} (${escapeHtml((c.card.set_code || "").toUpperCase())} #${escapeHtml(c.card.collector_number)})</span><span>${Math.round((c.score || 0) * 100)}%</span>`;
         b.addEventListener("click", () => resolveReview(item.id, c.card.game_id, c.card.printing_id));
         candList.appendChild(b);
       });
@@ -208,11 +217,11 @@
     data.items.forEach((s) => {
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td>${s.quantity}</td>
-        <td><span class="pill">${s.game_id}</span></td>
-        <td>${s.name}</td>
-        <td>${(s.set_code || "").toUpperCase()} #${s.collector_number || "—"}</td>
-        <td>${s.finish}</td>
+        <td>${escapeHtml(s.quantity)}</td>
+        <td><span class="pill">${escapeHtml(s.game_id)}</span></td>
+        <td>${escapeHtml(s.name)}</td>
+        <td>${escapeHtml((s.set_code || "").toUpperCase())} #${escapeHtml(s.collector_number || "—")}</td>
+        <td>${escapeHtml(s.finish)}</td>
         <td>${s.price_usd != null ? "$" + Number(s.price_usd).toFixed(2) : "—"}</td>
         <td><button class="btn btn-danger btn-sm">×</button></td>
       `;
@@ -238,10 +247,10 @@
       row.className = "ctrl-row";
       row.innerHTML = `
         <div class="ctrl-row-top">
-          <label>${c.name}</label>
-          <span class="val-label">${c.value}</span>
+          <label>${escapeHtml(c.name)}</label>
+          <span class="val-label">${escapeHtml(c.value)}</span>
         </div>
-        <input type="range" min="${c.min_value}" max="${c.max_value}" step="${c.step || 1}" value="${c.value}" />
+        <input type="range" min="${Number(c.min_value)}" max="${Number(c.max_value)}" step="${Number(c.step || 1)}" value="${Number(c.value)}" />
       `;
       const input = row.querySelector("input");
       const valLabel = row.querySelector(".val-label");

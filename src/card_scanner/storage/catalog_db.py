@@ -21,10 +21,15 @@ def normalize_collector(value: str) -> str:
     return cleaned
 
 
-def _fts_query(raw: str) -> str:
+def _fts_query(raw: str, operator: str = "AND") -> str:
     tokens = re.findall(r"[0-9A-Za-z]+", raw)
     if not tokens:
         return ""
+    if operator == "OR":
+        usable = [t for t in tokens[:8] if len(t) >= 3]
+        if not usable:
+            usable = tokens[:8]
+        return " OR ".join(f'"{t}"*' for t in usable)
     return " ".join(f'"{t}"*' for t in tokens[:8])
 
 
@@ -68,12 +73,29 @@ class CatalogDB:
                     ON cards(game_id, set_code_lower, collector_norm);
 
                 CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(
-                    game_id UNINDEXED,
-                    printing_id UNINDEXED,
                     name,
                     set_code,
-                    collector_number
+                    collector_number,
+                    content='cards',
+                    content_rowid='rowid'
                 );
+
+                CREATE TRIGGER IF NOT EXISTS cards_ai AFTER INSERT ON cards BEGIN
+                    INSERT INTO cards_fts(rowid, name, set_code, collector_number)
+                    VALUES (new.rowid, new.name, new.set_code, new.collector_number);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS cards_ad AFTER DELETE ON cards BEGIN
+                    INSERT INTO cards_fts(cards_fts, rowid, name, set_code, collector_number)
+                    VALUES ('delete', old.rowid, old.name, old.set_code, old.collector_number);
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS cards_au AFTER UPDATE ON cards BEGIN
+                    INSERT INTO cards_fts(cards_fts, rowid, name, set_code, collector_number)
+                    VALUES ('delete', old.rowid, old.name, old.set_code, old.collector_number);
+                    INSERT INTO cards_fts(rowid, name, set_code, collector_number)
+                    VALUES (new.rowid, new.name, new.set_code, new.collector_number);
+                END;
 
                 CREATE TABLE IF NOT EXISTS card_hashes (
                     game_id TEXT NOT NULL,
@@ -112,65 +134,71 @@ class CatalogDB:
             extra=json.loads(row["extra_json"]),
         )
 
-    def upsert_cards(self, cards: Sequence[CardRecord]) -> int:
+    def upsert_cards(
+        self,
+        cards: Sequence[CardRecord],
+        reconcile_by_set_collector: bool = False,
+    ) -> int:
         if not cards:
             return 0
         with self._lock:
-            cur = self._conn.cursor()
-            for c in cards:
-                cur.execute(
-                    """
-                    INSERT INTO cards (
-                        game_id, printing_id, oracle_id, name, name_lower,
-                        set_code, set_code_lower, set_name, collector_number, collector_norm,
-                        rarity, card_type, colors_json, finishes_json, price_usd, image_uri, extra_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(game_id, printing_id) DO UPDATE SET
-                        oracle_id=excluded.oracle_id,
-                        name=excluded.name,
-                        name_lower=excluded.name_lower,
-                        set_code=excluded.set_code,
-                        set_code_lower=excluded.set_code_lower,
-                        set_name=excluded.set_name,
-                        collector_number=excluded.collector_number,
-                        collector_norm=excluded.collector_norm,
-                        rarity=excluded.rarity,
-                        card_type=excluded.card_type,
-                        colors_json=excluded.colors_json,
-                        finishes_json=excluded.finishes_json,
-                        price_usd=excluded.price_usd,
-                        image_uri=excluded.image_uri,
-                        extra_json=excluded.extra_json
-                    """,
-                    (
-                        c.game_id,
-                        c.printing_id,
-                        c.oracle_id,
-                        c.name,
-                        c.name.lower(),
-                        c.set_code,
-                        c.set_code.lower(),
-                        c.set_name,
-                        c.collector_number,
-                        normalize_collector(c.collector_number),
-                        c.rarity,
-                        c.card_type,
-                        json.dumps(c.colors),
-                        json.dumps(c.finishes),
-                        c.price_usd,
-                        c.image_uri,
-                        json.dumps(c.extra),
-                    ),
-                )
-                cur.execute(
-                    "DELETE FROM cards_fts WHERE game_id = ? AND printing_id = ?",
-                    (c.game_id, c.printing_id),
-                )
-                cur.execute(
-                    "INSERT INTO cards_fts (game_id, printing_id, name, set_code, collector_number) VALUES (?, ?, ?, ?, ?)",
-                    (c.game_id, c.printing_id, c.name, c.set_code, c.collector_number),
-                )
-            self._conn.commit()
+            with self._conn:
+                cur = self._conn.cursor()
+                for c in cards:
+                    sc_lower = c.set_code.lower()
+                    cn_norm = normalize_collector(c.collector_number)
+                    if reconcile_by_set_collector and sc_lower and cn_norm:
+                        cur.execute(
+                            """
+                            DELETE FROM cards
+                            WHERE game_id = ? AND set_code_lower = ? AND collector_norm = ? AND printing_id != ?
+                            """,
+                            (c.game_id, sc_lower, cn_norm, c.printing_id),
+                        )
+                    cur.execute(
+                        """
+                        INSERT INTO cards (
+                            game_id, printing_id, oracle_id, name, name_lower,
+                            set_code, set_code_lower, set_name, collector_number, collector_norm,
+                            rarity, card_type, colors_json, finishes_json, price_usd, image_uri, extra_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(game_id, printing_id) DO UPDATE SET
+                            oracle_id=excluded.oracle_id,
+                            name=excluded.name,
+                            name_lower=excluded.name_lower,
+                            set_code=excluded.set_code,
+                            set_code_lower=excluded.set_code_lower,
+                            set_name=excluded.set_name,
+                            collector_number=excluded.collector_number,
+                            collector_norm=excluded.collector_norm,
+                            rarity=excluded.rarity,
+                            card_type=excluded.card_type,
+                            colors_json=excluded.colors_json,
+                            finishes_json=excluded.finishes_json,
+                            price_usd=excluded.price_usd,
+                            image_uri=excluded.image_uri,
+                            extra_json=excluded.extra_json
+                        """,
+                        (
+                            c.game_id,
+                            c.printing_id,
+                            c.oracle_id,
+                            c.name,
+                            c.name.lower(),
+                            c.set_code,
+                            sc_lower,
+                            c.set_name,
+                            c.collector_number,
+                            cn_norm,
+                            c.rarity,
+                            c.card_type,
+                            json.dumps(c.colors),
+                            json.dumps(c.finishes),
+                            c.price_usd,
+                            c.image_uri,
+                            json.dumps(c.extra),
+                        ),
+                    )
             return len(cards)
 
     def get_card(self, game_id: str, printing_id: str) -> CardRecord | None:
@@ -206,29 +234,36 @@ class CatalogDB:
             ).fetchall()
             return [self._row_to_card(r) for r in rows]
 
+    def _run_fts(self, game_id: str, fts_q: str, limit: int) -> list[sqlite3.Row]:
+        if not fts_q:
+            return []
+        try:
+            return self._conn.execute(
+                """
+                SELECT c.* FROM cards_fts f
+                JOIN cards c ON c.rowid = f.rowid
+                WHERE c.game_id = ? AND cards_fts MATCH ?
+                ORDER BY bm25(cards_fts)
+                LIMIT ?
+                """,
+                (game_id, fts_q, limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+
     def search_by_name(
         self, game_id: str, query: str, limit: int = 25
     ) -> list[CardRecord]:
         q_clean = query.strip()
         if not q_clean:
             return []
-        fts_q = _fts_query(q_clean)
         with self._lock:
-            rows: list[sqlite3.Row] = []
-            if fts_q:
-                try:
-                    rows = self._conn.execute(
-                        """
-                        SELECT c.* FROM cards_fts f
-                        JOIN cards c ON c.game_id = f.game_id AND c.printing_id = f.printing_id
-                        WHERE f.game_id = ? AND cards_fts MATCH ?
-                        ORDER BY bm25(cards_fts)
-                        LIMIT ?
-                        """,
-                        (game_id, fts_q, limit),
-                    ).fetchall()
-                except sqlite3.OperationalError:
-                    rows = []
+            rows = self._run_fts(game_id, _fts_query(q_clean, "AND"), limit)
+            if not rows:
+                # Recover from single-token OCR typos (e.g. "Sol R1ng") via OR query
+                or_q = _fts_query(q_clean, "OR")
+                if " OR " in or_q:
+                    rows = self._run_fts(game_id, or_q, limit)
             if not rows:
                 like = f"%{q_clean.lower()}%"
                 rows = self._conn.execute(

@@ -35,17 +35,20 @@ class VisionPipeline:
         self,
         warped_bgr: np.ndarray,
         adapter: CatalogAdapter,
-    ) -> OcrExtraction:
+        allow_full_fallback: bool = True,
+    ) -> tuple[OcrExtraction, bool]:
         enhanced = self.preprocess_for_ocr(warped_bgr)
         all_lines: list[str] = []
         confidences: list[float] = []
         roi_texts: dict[str, str] = {}
+        roi_title_found = False
 
         if adapter.ocr_mode == "full":
             pairs = self.ocr_backend.extract_lines(enhanced)
             for text, conf in pairs:
                 all_lines.append(text)
                 confidences.append(conf)
+            roi_title_found = bool(all_lines)
         else:
             for box in adapter.roi_profile():
                 crop = self.crop_roi(enhanced, box)
@@ -55,8 +58,8 @@ class VisionPipeline:
                 all_lines.extend(texts)
                 confidences.extend(c for _, c in pairs)
 
-            # Fallback to full-card OCR if ROI title came up empty
-            if not roi_texts.get("title"):
+            roi_title_found = bool(roi_texts.get("title"))
+            if not roi_title_found and allow_full_fallback:
                 full_pairs = self.ocr_backend.extract_lines(enhanced)
                 for text, conf in full_pairs:
                     all_lines.append(text)
@@ -65,7 +68,7 @@ class VisionPipeline:
         extraction = adapter.parse_ocr_lines(all_lines, roi_texts=roi_texts)
         if confidences:
             extraction.ocr_confidence = float(sum(confidences) / len(confidences))
-        return extraction
+        return extraction, roi_title_found
 
     def analyze_frame(
         self,
@@ -77,11 +80,19 @@ class VisionPipeline:
         if detected is None:
             return None, None, False
 
-        extraction = self._run_ocr_on_card(detected.warped_bgr, adapter)
-        if allow_rotate_180 and not extraction.title_text.strip():
+        # First pass without full-card fallback so upside-down footer/copyright text doesn't mask an empty title ROI
+        extraction, roi_title_found = self._run_ocr_on_card(
+            detected.warped_bgr, adapter, allow_full_fallback=False
+        )
+        if allow_rotate_180 and (not roi_title_found or not extraction.title_text.strip()):
             rotated_img = cv2.rotate(detected.warped_bgr, cv2.ROTATE_180)
-            rotated_ext = self._run_ocr_on_card(rotated_img, adapter)
-            if rotated_ext.title_text.strip() or len(rotated_ext.raw_lines) > len(extraction.raw_lines):
+            rotated_ext, rot_title_found = self._run_ocr_on_card(
+                rotated_img, adapter, allow_full_fallback=True
+            )
+            if (rot_title_found and not roi_title_found) or (
+                rotated_ext.title_text.strip()
+                and (not extraction.title_text.strip() or rotated_ext.ocr_confidence > extraction.ocr_confidence)
+            ):
                 detected = DetectedCard(
                     contour=detected.contour,
                     warped_bgr=rotated_img,
@@ -91,5 +102,11 @@ class VisionPipeline:
                     glare_pct=detected.glare_pct,
                 )
                 return detected, rotated_ext, True
+
+        # If upright still lacked title ROI and 180 flip didn't beat it, run upright full-card fallback
+        if not roi_title_found and adapter.ocr_mode == "roi":
+            extraction, _ = self._run_ocr_on_card(
+                detected.warped_bgr, adapter, allow_full_fallback=True
+            )
 
         return detected, extraction, False

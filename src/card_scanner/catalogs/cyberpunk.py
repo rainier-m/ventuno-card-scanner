@@ -166,7 +166,7 @@ class CyberpunkAdapter(CatalogAdapter):
                         )
                     )
 
-            return catalog_db.upsert_cards(fetched_records)
+            return catalog_db.upsert_cards(fetched_records, reconcile_by_set_collector=True)
         finally:
             if owns_client:
                 http.close()

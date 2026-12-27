@@ -24,8 +24,9 @@ data/calibration/
 data/exports/
 config/camera_profile.json
 
-# Agent scratch
+# Agent scratch & uv local lock
 .superpowers/
+uv.lock
 
 # OS / IDE
 .DS_Store

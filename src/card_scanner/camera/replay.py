@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Sequence
 
@@ -23,6 +24,7 @@ class ReplayCameraSource(CameraSource):
         self.image_dir = Path(image_dir) if image_dir else None
         self.loop = loop
         self._index = 0
+        self._lock = threading.Lock()
         self._controls: dict[str, CameraControlSpec] = {
             "focus_auto": CameraControlSpec(name="focus_auto", driver_name="focus_auto", kind="bool", min_value=0, max_value=1, value=0, default=1),
             "focus_absolute": CameraControlSpec(name="focus_absolute", driver_name="focus_absolute", kind="int", min_value=0, max_value=250, step=5, value=50, default=0),
@@ -42,19 +44,21 @@ class ReplayCameraSource(CameraSource):
                     self._frames.append(img)
 
     def push_frame(self, frame_bgr: np.ndarray) -> None:
-        self._frames.append(frame_bgr)
+        with self._lock:
+            self._frames.append(frame_bgr)
 
     def read_frame(self) -> np.ndarray | None:
-        if not self._frames:
-            return None
-        if self._index >= len(self._frames):
-            if self.loop:
-                self._index = len(self._frames) - 1
-            else:
+        with self._lock:
+            if not self._frames:
                 return None
-        frame = self._frames[self._index].copy()
-        self._index += 1
-        return frame
+            if self._index >= len(self._frames):
+                if self.loop:
+                    self._index = len(self._frames) - 1
+                else:
+                    return None
+            frame = self._frames[self._index].copy()
+            self._index += 1
+            return frame
 
     def get_controls(self) -> list[CameraControlSpec]:
         return list(self._controls.values())

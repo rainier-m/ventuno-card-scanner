@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from card_scanner.calibration.benchmark import run_benchmark, save_calibration_sample
 from card_scanner.config import AppConfig
 from card_scanner.engine import ScannerEngine
+from card_scanner.models import FinishType
 from card_scanner.storage.exporters import (
     export_archidekt_csv,
     export_generic_csv,
@@ -34,14 +36,14 @@ class SessionCreate(BaseModel):
 
 
 class ScanPatch(BaseModel):
-    finish: str | None = None
+    finish: FinishType | None = None
     quantity: int | None = Field(default=None, ge=1)
 
 
 class ReviewResolveBody(BaseModel):
     game_id: str
     printing_id: str
-    finish: str = "nonfoil"
+    finish: FinishType = "nonfoil"
 
 
 class CameraControlUpdate(BaseModel):
@@ -101,7 +103,7 @@ def build_router(
         if body.active_session_id is not None:
             engine.set_active_session(body.active_session_id)
         if body.show_roi_overlay is not None:
-            engine.show_roi_overlay = body.show_roi_overlay
+            engine.set_show_roi_overlay(body.show_roi_overlay)
         return get_status()
 
     @router.post("/api/scan/trigger")
@@ -209,12 +211,25 @@ def build_router(
         suffix = Path(file.filename or "upload.json").suffix.lower()
         if suffix not in (".json", ".csv"):
             raise HTTPException(status_code=400, detail="Only .json and .csv files are supported")
-        raw = await file.read()
+
+        max_bytes = 20 * 1024 * 1024  # 20 MB cap
+        total_read = 0
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(raw)
             tmp_path = Path(tmp.name)
+            while True:
+                chunk = await file.read(1024 * 256)
+                if not chunk:
+                    break
+                total_read += len(chunk)
+                if total_read > max_bytes:
+                    tmp.close()
+                    tmp_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail="Catalog file exceeds 20 MB limit")
+                tmp.write(chunk)
         try:
-            count = adapter.import_file(engine.catalog_db, tmp_path)
+            count = await asyncio.to_thread(adapter.import_file, engine.catalog_db, tmp_path)
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid catalog file: {exc}")
         finally:
             tmp_path.unlink(missing_ok=True)
         return {
@@ -225,23 +240,27 @@ def build_router(
 
     @router.get("/api/camera/controls")
     def get_camera_controls() -> dict:
-        return {"controls": [c.model_dump() for c in engine.camera.get_controls()]}
+        return {"controls": [c.model_dump() for c in engine.get_camera_controls()]}
 
     @router.post("/api/camera/controls")
     def set_camera_control(body: CameraControlUpdate) -> dict:
-        ok = engine.camera.set_control(body.name, body.value)
+        ok = engine.set_camera_control(body.name, body.value)
         return {
             "ok": ok,
-            "controls": [c.model_dump() for c in engine.camera.get_controls()],
+            "controls": [c.model_dump() for c in engine.get_camera_controls()],
         }
 
     @router.post("/api/camera/profile/save")
     def save_camera_profile() -> dict:
-        engine.camera.save_profile(config.camera.profile_path)
+        engine.save_camera_profile(config.camera.profile_path)
         return {"saved": True, "path": str(config.camera.profile_path)}
 
     @router.post("/api/calibrate/sample")
     def capture_calibration_sample(body: CalibrateSampleBody) -> dict:
+        try:
+            engine.registry.get(body.game_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         frame = engine.get_latest_frame()
         if frame is None:
             raise HTTPException(status_code=503, detail="No camera frame available")
@@ -318,10 +337,13 @@ def build_router(
         return FileResponse(str(target), media_type="image/jpeg")
 
     @router.get("/stream/mjpeg")
-    async def mjpeg_stream(roi: bool = False):
+    async def mjpeg_stream(roi: bool | None = None):
         async def _gen():
             while True:
-                jpeg = engine.get_latest_annotated_jpeg(show_roi=roi or engine.show_roi_overlay)
+                jpeg = await asyncio.to_thread(
+                    engine.get_latest_annotated_jpeg,
+                    roi if roi is not None else engine.show_roi_overlay,
+                )
                 if jpeg:
                     yield (
                         b"--frame\r\n"

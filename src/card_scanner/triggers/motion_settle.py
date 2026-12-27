@@ -26,9 +26,9 @@ class MotionSettleTrigger(TriggerSource):
         self._empty_streak = 0
 
     @staticmethod
-    def _to_thumb(frame_bgr: np.ndarray) -> np.ndarray:
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-        return cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
+    def _to_thumb(image_bgr: np.ndarray, size: tuple[int, int] = (120, 160)) -> np.ndarray:
+        gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
 
     @staticmethod
     def _mean_diff(a: np.ndarray, b: np.ndarray) -> float:
@@ -41,8 +41,27 @@ class MotionSettleTrigger(TriggerSource):
         self._locked_after_scan = False
         self._empty_streak = 0
 
-    def update(self, frame_bgr: np.ndarray, has_card: bool, timestamp_ms: float) -> bool:
-        thumb = self._to_thumb(frame_bgr)
+    def mark_scanned(
+        self, frame_bgr: np.ndarray, card_crop: np.ndarray | None = None
+    ) -> None:
+        """Lock trigger against re-scanning the card just captured manually."""
+        source = card_crop if card_crop is not None else frame_bgr
+        thumb = self._to_thumb(source)
+        self._locked_after_scan = True
+        self._last_scanned_thumb = thumb.copy()
+        self._prev_thumb = thumb
+        self._stable_since_ms = None
+
+    def update(
+        self,
+        frame_bgr: np.ndarray,
+        has_card: bool,
+        timestamp_ms: float,
+        card_crop: np.ndarray | None = None,
+    ) -> bool:
+        # Compare inside card_crop when available so 9%-area desk cards aren't diluted by background
+        source = card_crop if (has_card and card_crop is not None) else frame_bgr
+        thumb = self._to_thumb(source)
 
         if not has_card:
             self._empty_streak += 1

@@ -57,7 +57,12 @@ def save_calibration_sample(
     expected_set: str = "",
     expected_collector: str = "",
 ) -> Path:
-    game_dir = Path(calibration_dir) / game_id
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", game_id):
+        raise ValueError(f"Invalid game_id for calibration path: {game_id!r}")
+    base_dir = Path(calibration_dir).resolve()
+    game_dir = (base_dir / game_id).resolve()
+    if game_dir.parent != base_dir:
+        raise ValueError(f"Calibration path escapes base directory: {game_id!r}")
     game_dir.mkdir(parents=True, exist_ok=True)
     ts = int(time.time() * 1000)
     sample_id = f"{ts}_{_slugify(expected_name)}"

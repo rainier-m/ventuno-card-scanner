@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from rapidfuzz import fuzz
 
 from card_scanner.matching.thumb_cache import (
@@ -129,16 +130,18 @@ class CardMatcher:
             )
 
         top = scored[0]
-        if top.name_score < self.name_threshold and top.collector_bonus < 0.14:
-            return MatchResult(
-                game_id=game_id,
-                decision="needs_review",
-                reason="low_name_score",
-                confidence=top.score,
-                matched_card=None,
-                candidates=scored[:5],
-                extraction=extraction,
-            )
+        # Require minimum name sanity even when set+collector matches (blocks garbage OCR accidental hits)
+        if top.name_score < self.name_threshold:
+            if not (top.collector_bonus >= 0.14 and top.name_score >= 0.45):
+                return MatchResult(
+                    game_id=game_id,
+                    decision="needs_review",
+                    reason="low_name_score",
+                    confidence=top.score,
+                    matched_card=None,
+                    candidates=scored[:5],
+                    extraction=extraction,
+                )
 
         # Determine if visual tie-breaking is needed for close reprints
         exact_unique_collector = (
@@ -151,25 +154,47 @@ class CardMatcher:
             and (top.score - scored[1].score) < self.margin_threshold
         )
 
+        incomplete_visual_tiebreak = False
         if needs_tiebreak and detected is not None:
             query_sig = compute_visual_signature(detected.warped_bgr)
-            tie_pool = [
-                c for c in scored[: self.thumb_cache.max_candidates]
-                if (top.score - c.score) <= 0.08
-            ]
+            all_tied = [c for c in scored if (top.score - c.score) <= 0.08]
+            tie_pool = all_tied[: self.thumb_cache.max_candidates]
+            if len(all_tied) > len(tie_pool):
+                incomplete_visual_tiebreak = True
+
+            deadline = time.monotonic() + max(4.0, self.thumb_cache.timeout_s * 1.5)
+            tie_ids = {c.card.printing_id for c in tie_pool}
             visual_hits = 0
             for cand in tie_pool:
-                cand_sig = self.thumb_cache.get_or_fetch_signature(cand.card)
+                cand_sig = self.thumb_cache.get_or_fetch_signature(cand.card, deadline=deadline)
                 if cand_sig is not None:
                     v_score = visual_similarity(query_sig, cand_sig)
                     cand.visual_score = round(v_score, 4)
                     cand.score = round(0.55 * cand.name_score + 0.45 * v_score + cand.collector_bonus, 4)
                     visual_hits += 1
-            if visual_hits >= 2:
-                tie_pool.sort(key=lambda m: (m.score, m.visual_score or 0.0), reverse=True)
-                rest = [c for c in scored if c not in tie_pool]
+                else:
+                    incomplete_visual_tiebreak = True
+
+            if visual_hits > 0:
+                # Never let an un-fetched printing keep raw score 1.0 above visually scored candidates
+                tie_pool.sort(
+                    key=lambda m: (m.visual_score is not None, m.score, m.visual_score or 0.0),
+                    reverse=True,
+                )
+                rest = [c for c in scored if c.card.printing_id not in tie_ids]
                 scored = tie_pool + rest
                 top = scored[0]
+
+        if incomplete_visual_tiebreak:
+            return MatchResult(
+                game_id=game_id,
+                decision="needs_review",
+                reason="ambiguous_printing",
+                confidence=top.score,
+                matched_card=None,
+                candidates=scored[:5],
+                extraction=extraction,
+            )
 
         if len(scored) >= 2 and not exact_unique_collector:
             margin = top.score - scored[1].score

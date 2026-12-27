@@ -51,6 +51,7 @@ class CandidateMatch(BaseModel):
 
 
 ScanDecision = Literal["auto_accept", "needs_review"]
+FinishType = Literal["nonfoil", "foil", "etched", "promo"]
 
 
 class MatchResult(BaseModel):

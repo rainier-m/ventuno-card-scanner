@@ -74,11 +74,23 @@ class AppConfig(BaseModel):
         env_path: Path | None = None,
     ) -> AppConfig:
         raw: dict = {}
-        cfg_file = config_path or Path("config/default_config.yaml")
+        if config_path is not None:
+            if not config_path.exists():
+                raise FileNotFoundError(f"Configuration file not found: {config_path}")
+            cfg_file = config_path
+        else:
+            cfg_file = Path("config/default_config.yaml")
+
         if cfg_file.exists():
             loaded = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
+            if loaded is None:
+                raw = {}
+            elif isinstance(loaded, dict):
                 raw = loaded
+            else:
+                raise ValueError(
+                    f"Configuration YAML must be a mapping, got {type(loaded).__name__}"
+                )
 
         env_file = env_path if env_path is not None else Path(".env")
         file_env: dict[str, str | None] = {}
@@ -101,8 +113,8 @@ class AppConfig(BaseModel):
             raw["host"] = host
 
         port = _get_env("SCANNER_PORT")
-        if port:
-            raw["port"] = int(port)
+        if port is not None:
+            raw["port"] = port
 
         cam_dev = _get_env("SCANNER_CAMERA_DEVICE")
         if cam_dev is not None:
