@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -16,7 +17,7 @@ from card_scanner.calibration.benchmark import (
 )
 from card_scanner.config import AppConfig
 from card_scanner.engine import ScannerEngine
-from card_scanner.models import FinishType
+from card_scanner.models import BinderKind, FinishType
 from card_scanner.network.tailscale import get_tailscale_status
 from card_scanner.storage.exporters import (
     export_archidekt_csv,
@@ -48,6 +49,27 @@ class ReviewResolveBody(BaseModel):
     game_id: str
     printing_id: str
     finish: FinishType = "nonfoil"
+    binder_id: int | None = None
+
+
+class BinderCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: BinderKind = "binder"
+    game_id: str = "all"
+    description: str = ""
+
+
+class BinderAddFromScanBody(BaseModel):
+    scan_id: int
+    quantity: int = Field(default=1, ge=1)
+    finish: FinishType | None = None
+    notes: str = ""
+
+
+class BinderItemPatchBody(BaseModel):
+    quantity: int | None = Field(default=None, ge=1)
+    finish: FinishType | None = None
+    notes: str | None = None
 
 
 class CameraControlUpdate(BaseModel):
@@ -96,6 +118,7 @@ def build_router(
             "calibration_counts": list_calibration_counts(config.calibration_dir),
             "metrics": engine.get_metrics(),
             "summary": summary,
+            "total_binder_cards": engine.collection_db.total_binder_cards(),
             "pokewallet_configured": config.pokewallet_api_key is not None,
             "tailscale": ts.model_dump(),
             "last_diagnostics": engine.get_last_diagnostics(),
@@ -210,10 +233,19 @@ def build_router(
             if review_item is not None
             else None
         )
+        binder_item = None
+        if body.binder_id is not None:
+            try:
+                binder_item = engine.collection_db.add_scan_to_binder(
+                    body.binder_id, scan, quantity=1, finish=body.finish
+                )
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Selected binder not found")
         ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": scan.model_dump()})
         result = scan.model_dump()
         result["training_sample_saved"] = sample_path is not None
         result["training_sample_path"] = str(sample_path) if sample_path else None
+        result["binder_item"] = binder_item.model_dump() if binder_item is not None else None
         return result
 
     @router.post("/api/review/{review_id}/discard")
@@ -351,6 +383,125 @@ def build_router(
             matcher=engine.matcher,
         )
         return report.model_dump()
+
+    @router.get("/api/binders")
+    def list_binders() -> dict:
+        engine.collection_db.get_or_create_default_binder()
+        binders = engine.collection_db.list_binders()
+        return {
+            "binders": [b.model_dump() for b in binders],
+            "total_binder_cards": engine.collection_db.total_binder_cards(),
+        }
+
+    @router.post("/api/binders")
+    def create_binder(body: BinderCreateBody) -> dict:
+        binder = engine.collection_db.create_binder(
+            name=body.name,
+            kind=body.kind,
+            game_id=body.game_id,
+            description=body.description,
+        )
+        return binder.model_dump()
+
+    @router.delete("/api/binders/{binder_id}")
+    def delete_binder(binder_id: int) -> dict:
+        ok = engine.collection_db.delete_binder(binder_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        return {"deleted": True, "id": binder_id}
+
+    @router.get("/api/binders/{binder_id}/items")
+    def list_binder_items(
+        binder_id: int,
+        game_id: str | None = None,
+        search: str | None = None,
+        limit: int = 1000,
+    ) -> dict:
+        binder = engine.collection_db.get_binder(binder_id)
+        if binder is None:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        items = engine.collection_db.list_binder_items(
+            binder_id, game_id=game_id, search=search, limit=limit
+        )
+        return {
+            "binder": binder.model_dump(),
+            "items": [it.model_dump() for it in items],
+        }
+
+    @router.post("/api/binders/{binder_id}/items/from-scan")
+    def add_scan_to_binder(binder_id: int, body: BinderAddFromScanBody) -> dict:
+        scan = engine.collection_db.get_scan(body.scan_id)
+        if scan is None:
+            raise HTTPException(status_code=404, detail="Confirmed scan not found")
+        try:
+            item = engine.collection_db.add_scan_to_binder(
+                binder_id,
+                scan,
+                quantity=body.quantity,
+                finish=body.finish,
+                notes=body.notes,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        binder = engine.collection_db.get_binder(binder_id)
+        return {
+            "item": item.model_dump(),
+            "binder": binder.model_dump() if binder else None,
+            "total_binder_cards": engine.collection_db.total_binder_cards(),
+        }
+
+    @router.patch("/api/binders/items/{item_id}")
+    def patch_binder_item(item_id: int, body: BinderItemPatchBody) -> dict:
+        updated = engine.collection_db.update_binder_item(
+            item_id,
+            quantity=body.quantity,
+            finish=body.finish,
+            notes=body.notes,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Binder item not found")
+        return updated.model_dump()
+
+    @router.delete("/api/binders/items/{item_id}")
+    def delete_binder_item(item_id: int) -> dict:
+        ok = engine.collection_db.remove_binder_item(item_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Binder item not found")
+        return {"deleted": True, "id": item_id}
+
+    @router.get("/api/binders/{binder_id}/export/{fmt}")
+    def export_binder(
+        binder_id: int,
+        fmt: Literal["archidekt", "csv", "json", "obsidian"],
+    ) -> PlainTextResponse:
+        binder = engine.collection_db.get_binder(binder_id)
+        if binder is None:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        scans = engine.collection_db.binder_items_as_scans(binder_id)
+        slug = re.sub(r"[^a-z0-9]+", "_", binder.name.lower()).strip("_") or "binder"
+        if fmt == "archidekt":
+            return PlainTextResponse(
+                export_archidekt_csv(scans),
+                media_type="text/csv",
+                headers={"Content-Disposition": f'attachment; filename="{slug}_archidekt.csv"'},
+            )
+        if fmt == "csv":
+            return PlainTextResponse(
+                export_generic_csv(scans),
+                media_type="text/csv",
+                headers={"Content-Disposition": f'attachment; filename="{slug}.csv"'},
+            )
+        if fmt == "json":
+            return PlainTextResponse(
+                export_json(scans),
+                media_type="application/json",
+                headers={"Content-Disposition": f'attachment; filename="{slug}.json"'},
+            )
+        return PlainTextResponse(
+            export_obsidian_markdown(scans, session_name=binder.name),
+            media_type="text/markdown",
+            headers={"Content-Disposition": f'attachment; filename="{slug}.md"'},
+        )
 
     @router.get("/api/export/{fmt}")
     def export_collection(

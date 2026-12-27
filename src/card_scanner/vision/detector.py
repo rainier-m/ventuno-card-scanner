@@ -60,22 +60,13 @@ def _quad_aspect(ordered_pts: np.ndarray) -> float:
     return float(min(w, h) / max(w, h))
 
 
-def detect_and_deskew(
-    frame_bgr: np.ndarray,
-    target_size: tuple[int, int] = (630, 880),
-    min_area_ratio: float = 0.04,
-    max_area_ratio: float = 0.92,
-    aspect_tolerance: float = 0.12,
-    interpolation: int = cv2.INTER_LINEAR,
-) -> DetectedCard | None:
-    if frame_bgr is None or frame_bgr.size == 0:
-        return None
-    h_img, w_img = frame_bgr.shape[:2]
-    frame_area = float(h_img * w_img)
-
-    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, 40, 140)
+def _find_best_card_quad(
+    edges: np.ndarray,
+    frame_area: float,
+    min_area_ratio: float,
+    max_area_ratio: float,
+    aspect_tolerance: float,
+) -> tuple[float, np.ndarray, float, float] | None:
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
     closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
 
@@ -106,6 +97,39 @@ def detect_and_deskew(
         # Prefer largest valid card contour
         if best_candidate is None or area_ratio > best_candidate[0]:
             best_candidate = (area_ratio, quad, aspect, area_ratio)
+    return best_candidate
+
+
+def detect_and_deskew(
+    frame_bgr: np.ndarray,
+    target_size: tuple[int, int] = (630, 880),
+    min_area_ratio: float = 0.04,
+    max_area_ratio: float = 0.92,
+    aspect_tolerance: float = 0.12,
+    interpolation: int = cv2.INTER_LINEAR,
+) -> DetectedCard | None:
+    if frame_bgr is None or frame_bgr.size == 0:
+        return None
+    h_img, w_img = frame_bgr.shape[:2]
+    frame_area = float(h_img * w_img)
+
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, 40, 140)
+    best_candidate = _find_best_card_quad(
+        edges, frame_area, min_area_ratio, max_area_ratio, aspect_tolerance
+    )
+
+    # Color-aware fallback for borderless full-art pastel cards on colored playmats
+    if best_candidate is None:
+        lab = cv2.cvtColor(cv2.GaussianBlur(frame_bgr, (5, 5), 0), cv2.COLOR_BGR2LAB)
+        e_l = cv2.Canny(lab[:, :, 0], 25, 90)
+        e_a = cv2.Canny(lab[:, :, 1], 18, 65)
+        e_b = cv2.Canny(lab[:, :, 2], 18, 65)
+        color_edges = cv2.bitwise_or(e_l, cv2.bitwise_or(e_a, e_b))
+        best_candidate = _find_best_card_quad(
+            color_edges, frame_area, min_area_ratio, max_area_ratio, aspect_tolerance
+        )
 
     if best_candidate is None:
         return None

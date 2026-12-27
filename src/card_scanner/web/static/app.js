@@ -2,6 +2,9 @@
   const state = {
     activeGame: "mtg",
     activeSessionId: 1,
+    activeBinderId: Number(localStorage.getItem("ventuno_active_binder_id") || "0") || null,
+    binders: [],
+    binderView: "grid",
     activeTab: "scan",
     lastScan: null,
     lastReview: null,
@@ -66,6 +69,7 @@
       $("tab-" + btn.dataset.tab).classList.add("active");
       if (btn.dataset.tab === "review") loadReview();
       if (btn.dataset.tab === "collection") loadCollection();
+      if (btn.dataset.tab === "binders") loadBinders(true);
       if (btn.dataset.tab === "calibrate") loadCameraControls();
     });
   });
@@ -125,7 +129,9 @@
       b.innerHTML = `<span>Confirm: ${escapeHtml(c.card.name)} (${escapeHtml((c.card.set_code || "").toUpperCase())} #${escapeHtml(c.card.collector_number)})</span><span>${Math.round((c.score || 0) * 100)}%</span>`;
       b.addEventListener("click", () => {
         const fin = $("last-review-finish").value || "nonfoil";
-        resolveReview(review.id, c.card.game_id, c.card.printing_id, fin);
+        const addToBinder = $("last-review-add-binder") && $("last-review-add-binder").checked;
+        const bid = addToBinder ? state.activeBinderId : null;
+        resolveReview(review.id, c.card.game_id, c.card.printing_id, fin, bid);
       });
       candsWrap.appendChild(b);
     });
@@ -183,6 +189,9 @@
 
     $("review-badge").textContent = data.summary.pending_review;
     $("collection-badge").textContent = data.summary.total_cards;
+    if ($("binders-badge") && data.total_binder_cards != null) {
+      $("binders-badge").textContent = data.total_binder_cards;
+    }
     $("session-value").textContent = `$${Number(data.summary.estimated_value_usd).toFixed(2)}`;
 
     // Keep Review / Collection tabs & Last Scanned Card live even if WebSocket reconnected
@@ -396,21 +405,198 @@
     });
   }
 
-  async function resolveReview(reviewId, gameId, printingId, finish = "nonfoil") {
+  async function resolveReview(reviewId, gameId, printingId, finish = "nonfoil", binderId = null) {
+    const payload = { game_id: gameId, printing_id: printingId, finish };
+    if (binderId) payload.binder_id = Number(binderId);
     const res = await api(`/api/review/${reviewId}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ game_id: gameId, printing_id: printingId, finish }),
+      body: JSON.stringify(payload),
     });
     renderLastScan(res);
+    const addedNote = res.binder_item ? " + added to binder!" : "";
     showToast(
       res.training_sample_saved
-        ? "Card confirmed & lossless training sample saved!"
-        : "Card confirmed into collection"
+        ? `Card confirmed & training sample saved${addedNote}`
+        : `Card confirmed${addedNote}`
     );
     loadReview();
     hydrateLatestScan();
+    if (res.binder_item) loadBinders(state.activeTab === "binders");
     refreshStatus();
+  }
+
+  async function loadBinders(loadItems = false) {
+    const data = await api("/api/binders");
+    state.binders = data.binders || [];
+    if ($("binders-badge")) $("binders-badge").textContent = data.total_binder_cards ?? 0;
+
+    if (!state.binders.some((b) => b.id === state.activeBinderId)) {
+      state.activeBinderId = state.binders.length ? state.binders[0].id : null;
+    }
+    if (state.activeBinderId) {
+      localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
+    }
+
+    ["last-binder-select", "binder-select"].forEach((selId) => {
+      const sel = $(selId);
+      if (!sel) return;
+      sel.innerHTML = "";
+      state.binders.forEach((b) => {
+        const opt = document.createElement("option");
+        opt.value = b.id;
+        opt.textContent = `${b.name} (${b.total_cards})`;
+        if (b.id === state.activeBinderId) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    });
+
+    updateBinderExportLinks();
+    if (loadItems && state.activeBinderId) {
+      await loadBinderItems();
+    }
+  }
+
+  function updateBinderExportLinks() {
+    if (!state.activeBinderId) return;
+    const base = `/api/binders/${encodeURIComponent(state.activeBinderId)}/export`;
+    if ($("binder-exp-archidekt")) $("binder-exp-archidekt").href = `${base}/archidekt`;
+    if ($("binder-exp-csv")) $("binder-exp-csv").href = `${base}/csv`;
+    if ($("binder-exp-json")) $("binder-exp-json").href = `${base}/json`;
+    if ($("binder-exp-obsidian")) $("binder-exp-obsidian").href = `${base}/obsidian`;
+  }
+
+  async function promptCreateBinder() {
+    const name = prompt("New binder or collection name:", "Trade Binder");
+    if (!name || !name.trim()) return null;
+    const kindInput = (prompt("Type (binder, collection, trade, or deck):", "binder") || "binder").trim().toLowerCase();
+    const kind = ["binder", "collection", "trade", "deck"].includes(kindInput) ? kindInput : "binder";
+    const created = await api("/api/binders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim(), kind, game_id: "all" }),
+    });
+    state.activeBinderId = created.id;
+    localStorage.setItem("ventuno_active_binder_id", String(created.id));
+    await loadBinders(state.activeTab === "binders");
+    showToast(`Created ${kind} "${created.name}"`);
+    return created;
+  }
+
+  async function addScanIdToActiveBinder(scanId, finish = null) {
+    if (!state.activeBinderId) {
+      await loadBinders(false);
+    }
+    if (!state.activeBinderId) return;
+    const body = { scan_id: Number(scanId), quantity: 1 };
+    if (finish) body.finish = finish;
+    const res = await api(`/api/binders/${state.activeBinderId}/items/from-scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const bName = res.binder ? res.binder.name : "Binder";
+    showToast(`Added ${res.item.name} to "${bName}" (×${res.item.quantity})`);
+    await loadBinders(state.activeTab === "binders");
+    refreshStatus();
+  }
+
+  async function loadBinderItems() {
+    if (!state.activeBinderId) return;
+    const q = $("binder-search") ? $("binder-search").value.trim() : "";
+    const g = $("binder-game-filter") ? $("binder-game-filter").value : "";
+    const params = new URLSearchParams();
+    if (q) params.set("search", q);
+    if (g) params.set("game_id", g);
+    updateBinderExportLinks();
+
+    const data = await api(`/api/binders/${state.activeBinderId}/items?${params.toString()}`);
+    const b = data.binder;
+    const items = data.items || [];
+    $("binder-stats").textContent = `${b.name} (${b.kind}) · ${b.total_cards} cards · ${b.unique_cards} unique · $${Number(b.estimated_value_usd).toFixed(2)} est.`;
+
+    const grid = $("binder-grid");
+    const tbody = $("binder-tbody");
+    grid.innerHTML = "";
+    tbody.innerHTML = "";
+
+    if (!items.length) {
+      grid.innerHTML = '<div class="empty-state">This binder is empty. Scan a card and click <strong>+ Add to Binder</strong> under Last Scanned Card!</div>';
+      tbody.innerHTML = '<tr><td colspan="7" class="subtle">No cards in this binder yet.</td></tr>';
+      return;
+    }
+
+    items.forEach((it) => {
+      // Visual Binder Slot
+      const slot = document.createElement("div");
+      slot.className = "binder-slot";
+      const imgHtml = it.image_path
+        ? `<img src="/api/scans/${encodeURIComponent(it.image_path)}" alt="${escapeHtml(it.name)}" />`
+        : `<div class="empty-state" style="padding:20px;text-align:center;">No scan crop</div>`;
+      const finishBadge = it.finish && it.finish !== "nonfoil"
+        ? `<span class="binder-finish-badge">${escapeHtml(it.finish)}</span>`
+        : "";
+      slot.innerHTML = `
+        <div class="binder-slot-img-wrap">
+          ${imgHtml}
+          ${finishBadge}
+          <span class="binder-qty-badge">×${escapeHtml(it.quantity)}</span>
+        </div>
+        <div class="binder-slot-meta">
+          <h4>${escapeHtml(it.name)}</h4>
+          <p class="subtle">${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")} · ${it.price_usd != null ? "$" + Number(it.price_usd).toFixed(2) : "—"}</p>
+          <div class="binder-slot-actions">
+            <div>
+              <button class="btn btn-sm b-dec" title="Decrease quantity">−</button>
+              <button class="btn btn-sm b-inc" title="Increase quantity">+</button>
+            </div>
+            <button class="btn btn-danger btn-sm b-del" title="Remove from binder">×</button>
+          </div>
+        </div>
+      `;
+      slot.querySelector(".b-dec").addEventListener("click", async () => {
+        if (it.quantity <= 1) {
+          await api(`/api/binders/items/${it.id}`, { method: "DELETE" });
+        } else {
+          await api(`/api/binders/items/${it.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ quantity: it.quantity - 1 }),
+          });
+        }
+        await loadBinders(true);
+      });
+      slot.querySelector(".b-inc").addEventListener("click", async () => {
+        await api(`/api/binders/items/${it.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ quantity: it.quantity + 1 }),
+        });
+        await loadBinders(true);
+      });
+      slot.querySelector(".b-del").addEventListener("click", async () => {
+        await api(`/api/binders/items/${it.id}`, { method: "DELETE" });
+        await loadBinders(true);
+      });
+      grid.appendChild(slot);
+
+      // Table Row
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${escapeHtml(it.quantity)}</td>
+        <td><span class="pill">${escapeHtml(it.game_id)}</span></td>
+        <td>${escapeHtml(it.name)}</td>
+        <td>${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")}</td>
+        <td>${escapeHtml(it.finish)}</td>
+        <td>${it.price_usd != null ? "$" + Number(it.price_usd).toFixed(2) : "—"}</td>
+        <td><button class="btn btn-danger btn-sm">×</button></td>
+      `;
+      tr.querySelector("button").addEventListener("click", async () => {
+        await api(`/api/binders/items/${it.id}`, { method: "DELETE" });
+        await loadBinders(true);
+      });
+      tbody.appendChild(tr);
+    });
   }
 
   async function loadCollection() {
@@ -435,9 +621,13 @@
         <td>${escapeHtml((s.set_code || "").toUpperCase())} #${escapeHtml(s.collector_number || "—")}</td>
         <td>${escapeHtml(s.finish)}</td>
         <td>${s.price_usd != null ? "$" + Number(s.price_usd).toFixed(2) : "—"}</td>
-        <td><button class="btn btn-danger btn-sm">×</button></td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-sm col-add-binder" title="Add to active binder">+ Binder</button>
+          <button class="btn btn-danger btn-sm col-del" title="Delete scan">×</button>
+        </td>
       `;
-      tr.querySelector("button").addEventListener("click", async () => {
+      tr.querySelector(".col-add-binder").addEventListener("click", () => addScanIdToActiveBinder(s.id, s.finish));
+      tr.querySelector(".col-del").addEventListener("click", async () => {
         await api(`/api/collection/${s.id}`, { method: "DELETE" });
         loadCollection();
         refreshStatus();
@@ -609,6 +799,52 @@
     } catch (err) {
       showToast("Save sample failed: " + err.message);
     }
+  });
+
+  $("last-binder-select").addEventListener("change", (e) => {
+    state.activeBinderId = Number(e.target.value);
+    localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
+    if ($("binder-select")) $("binder-select").value = String(state.activeBinderId);
+    updateBinderExportLinks();
+  });
+
+  $("last-add-binder-btn").addEventListener("click", async () => {
+    if (!state.lastScan) return;
+    const fin = $("last-finish-select") ? $("last-finish-select").value : state.lastScan.finish;
+    try {
+      await addScanIdToActiveBinder(state.lastScan.id, fin);
+    } catch (err) {
+      showToast("Add to binder failed: " + err.message);
+    }
+  });
+
+  $("last-new-binder-btn").addEventListener("click", promptCreateBinder);
+  $("new-binder-btn").addEventListener("click", promptCreateBinder);
+
+  $("binder-select").addEventListener("change", async (e) => {
+    state.activeBinderId = Number(e.target.value);
+    localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
+    if ($("last-binder-select")) $("last-binder-select").value = String(state.activeBinderId);
+    await loadBinderItems();
+  });
+
+  $("delete-binder-btn").addEventListener("click", async () => {
+    if (!state.activeBinderId) return;
+    const cur = state.binders.find((b) => b.id === state.activeBinderId);
+    if (!confirm(`Delete binder "${cur ? cur.name : state.activeBinderId}" and remove its entries?`)) return;
+    await api(`/api/binders/${state.activeBinderId}`, { method: "DELETE" });
+    state.activeBinderId = null;
+    await loadBinders(true);
+    showToast("Binder deleted");
+  });
+
+  $("binder-search").addEventListener("input", loadBinderItems);
+  $("binder-game-filter").addEventListener("change", loadBinderItems);
+  $("binder-view-toggle").addEventListener("click", () => {
+    state.binderView = state.binderView === "grid" ? "table" : "grid";
+    $("binder-grid").classList.toggle("hidden", state.binderView !== "grid");
+    $("binder-table-wrap").classList.toggle("hidden", state.binderView !== "table");
+    $("binder-view-toggle").textContent = state.binderView === "grid" ? "Table View" : "Binder Grid";
   });
 
   $("last-review-discard-btn").addEventListener("click", async () => {
@@ -788,6 +1024,7 @@
 
   (async function init() {
     await loadSessions();
+    await loadBinders(false);
     await refreshStatus();
     await hydrateLatestScan();
     connectWs();

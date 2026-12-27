@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+from fastapi.testclient import TestClient
+
+from card_scanner.camera.replay import ReplayCameraSource
+from card_scanner.catalogs.mtg import MagicAdapter
+from card_scanner.catalogs.registry import CatalogRegistry
+from card_scanner.config import AppConfig
+from card_scanner.engine import ScannerEngine
+from card_scanner.matching.matcher import CardMatcher
+from card_scanner.matching.thumb_cache import ThumbnailCache
+from card_scanner.models import CardRecord, OcrExtraction, ScanRecord
+from card_scanner.storage.catalog_db import CatalogDB
+from card_scanner.storage.collection_db import CollectionDB
+from card_scanner.vision.detector import detect_and_deskew
+from card_scanner.vision.pipeline import VisionPipeline
+from card_scanner.web.app import create_app
+
+
+def _make_card_frame() -> np.ndarray:
+    frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+    x1, y1 = (1280 - 315) // 2, (720 - 440) // 2
+    frame[y1 : y1 + 440, x1 : x1 + 315] = (232, 232, 236)
+    cv2.rectangle(frame, (x1 + 8, y1 + 8), (x1 + 307, y1 + 432), (35, 35, 45), 3)
+    return frame
+
+
+class _StubOcr:
+    def __init__(self, lines: list[tuple[str, float]]) -> None:
+        self._lines = lines
+
+    def extract_lines(self, image_bgr: np.ndarray) -> list[tuple[str, float]]:
+        return list(self._lines)
+
+
+def test_binders_full_lifecycle_add_from_scan_increment_merge_and_export(tmp_path: Path):
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    cfg.trigger.retry_delay_ms = 0
+    cfg.trigger.burst_frames = 1
+    cfg.matching.lazy_thumb_cache = False
+    cfg.matching.min_sharpness = 5.0
+
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-437",
+                name="Carnivorous Cultivator // Enroot",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="437",
+                price_usd=0.80,
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-271",
+                name="Plains",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="271",
+                price_usd=0.35,
+            ),
+        ]
+    )
+    collection_db = CollectionDB(cfg.collection_db_path)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[_make_card_frame()]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry([MagicAdapter()]),
+        VisionPipeline(ocr_backend=_StubOcr([("xyz blur", 0.2)])),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False), min_sharpness=5.0),
+    )
+    app = create_app(engine, cfg, start_engine=False)
+    client = TestClient(app)
+
+    # Default Main Binder is created automatically
+    b_list = client.get("/api/binders").json()
+    assert len(b_list["binders"]) == 1
+    assert b_list["binders"][0]["name"] == "Main Binder"
+
+    # Create a custom Foil Showcase binder
+    created = client.post(
+        "/api/binders",
+        json={"name": "Foil Showcase", "kind": "binder", "game_id": "mtg"},
+    ).json()
+    binder_id = created["id"]
+
+    # Add a confirmed scan to collection and send it to the binder twice -> quantity increments to 2
+    scan = collection_db.add_scan(
+        ScanRecord(
+            session_id=engine.active_session_id,
+            game_id="mtg",
+            printing_id="fra-437",
+            name="Carnivorous Cultivator // Enroot",
+            set_code="fra",
+            set_name="Reality Fracture",
+            collector_number="437",
+            finish="foil",
+            price_usd=0.80,
+            image_path="scan_test.png",
+        )
+    )
+    r1 = client.post(
+        f"/api/binders/{binder_id}/items/from-scan",
+        json={"scan_id": scan.id, "finish": "foil"},
+    ).json()
+    assert r1["item"]["quantity"] == 1
+    r2 = client.post(
+        f"/api/binders/{binder_id}/items/from-scan",
+        json={"scan_id": scan.id, "finish": "foil"},
+    ).json()
+    assert r2["item"]["quantity"] == 2
+    assert r2["binder"]["total_cards"] == 2
+    assert r2["binder"]["unique_cards"] == 1
+    assert r2["binder"]["estimated_value_usd"] == 1.6
+
+    # Adding same printing as nonfoil creates a separate slot, then switching finish to foil merges to 3
+    r_nf = client.post(
+        f"/api/binders/{binder_id}/items/from-scan",
+        json={"scan_id": scan.id, "finish": "nonfoil"},
+    ).json()
+    assert r_nf["binder"]["unique_cards"] == 2
+    merged = client.patch(
+        f"/api/binders/items/{r_nf['item']['id']}",
+        json={"finish": "foil"},
+    ).json()
+    assert merged["quantity"] == 3
+
+    # Review resolve with binder_id adds straight into the binder in one call
+    trig = client.post("/api/scan/trigger").json()
+    assert trig["decision"] == "needs_review"
+    rev_id = trig["review"]["id"]
+    resolved = client.post(
+        f"/api/review/{rev_id}/resolve",
+        json={"game_id": "mtg", "printing_id": "fra-271", "finish": "foil", "binder_id": binder_id},
+    ).json()
+    assert resolved["binder_item"]["name"] == "Plains"
+    assert resolved["binder_item"]["binder_id"] == binder_id
+
+    # Binder exports work cleanly in Archidekt CSV, Generic CSV, JSON, and Obsidian MD
+    arch = client.get(f"/api/binders/{binder_id}/export/archidekt")
+    assert arch.status_code == 200
+    assert "3,Carnivorous Cultivator // Enroot,fra,437,foil" in arch.text
+    assert "1,Plains,fra,271,foil" in arch.text
+
+    md = client.get(f"/api/binders/{binder_id}/export/obsidian")
+    assert md.status_code == 200
+    assert "# Foil Showcase" in md.text
+    assert "Carnivorous Cultivator // Enroot" in md.text
+
+    # Status reports total binder cards
+    st = client.get("/api/status").json()
+    assert st["total_binder_cards"] == 4
+
+    # Deleting binder cleans up items
+    assert client.delete(f"/api/binders/{binder_id}").status_code == 200
+    assert client.get(f"/api/binders/{binder_id}/items").status_code == 404
+
+
+def test_detect_and_deskew_finds_borderless_pastel_full_art_card_on_blue_mat():
+    # Blue playmat (BGR ~ 160, 140, 115 -> luminance ~138)
+    bg = np.full((720, 1280, 3), (160, 140, 115), dtype=np.uint8)
+    # Borderless pastel peach card with nearly identical luminance (~140) but strong color contrast (LAB a/b)!
+    x1, y1, cw, ch = 460, 120, 340, 475
+    bg[y1 : y1 + ch, x1 : x1 + cw] = (112, 132, 178)
+    # Soft internal art variation (no black outer border!)
+    cv2.circle(bg, (x1 + cw // 2, y1 + ch // 2), 95, (125, 145, 185), -1)
+
+    detected = detect_and_deskew(bg)
+    assert detected is not None
+    assert detected.warped_bgr.shape == (880, 630, 3)
+    assert 0.62 <= detected.aspect_ratio <= 0.80
+
+
+def test_matcher_finds_exact_basic_land_plains_among_many_printings_by_collector_number(tmp_data_dir: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    # Insert 60 different Plains printings (> search_by_name limit=40)
+    plains_cards = [
+        CardRecord(
+            game_id="mtg",
+            printing_id=f"set{i:02d}-{i + 1}",
+            name="Plains",
+            set_code=f"s{i:02d}",
+            collector_number=str(i + 1),
+            card_type="Basic Land — Plains",
+        )
+        for i in range(60)
+    ]
+    plains_cards.append(
+        CardRecord(
+            game_id="mtg",
+            printing_id="fra-271",
+            name="Plains",
+            set_code="fra",
+            set_name="Reality Fracture",
+            collector_number="271",
+            card_type="Basic Land — Plains",
+            price_usd=0.35,
+        )
+    )
+    db.upsert_cards(plains_cards)
+
+    matcher = CardMatcher(db, ThumbnailCache(tmp_data_dir / "thumbs", db, enabled=False))
+    ext = OcrExtraction(
+        game_id="mtg",
+        title_text="Plains",
+        set_code=None,
+        collector_number="0271",
+        type_line="Basic Land — Plains",
+        raw_lines=["Plains", "Basic Land — Plains", "0271"],
+        ocr_confidence=0.98,
+    )
+    res = matcher.match("mtg", ext)
+    assert res.decision == "auto_accept"
+    assert res.matched_card is not None
+    assert res.matched_card.printing_id == "fra-271"

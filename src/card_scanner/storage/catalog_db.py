@@ -234,6 +234,23 @@ class CatalogDB:
             ).fetchall()
             return [self._row_to_card(r) for r in rows]
 
+    def find_by_name_and_collector(
+        self, game_id: str, name: str, collector_number: str
+    ) -> list[CardRecord]:
+        nl = name.strip().lower()
+        cn = normalize_collector(collector_number)
+        if not nl or not cn:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM cards
+                WHERE game_id = ? AND name_lower = ? AND collector_norm = ?
+                """,
+                (game_id, nl, cn),
+            ).fetchall()
+            return [self._row_to_card(r) for r in rows]
+
     def _run_fts(self, game_id: str, fts_q: str, limit: int) -> list[sqlite3.Row]:
         if not fts_q:
             return []

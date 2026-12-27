@@ -6,6 +6,9 @@ import threading
 from pathlib import Path
 
 from card_scanner.models import (
+    BinderItemRecord,
+    BinderKind,
+    BinderRecord,
     CandidateMatch,
     CardRecord,
     ReviewItem,
@@ -71,6 +74,36 @@ class CollectionDB:
                     FOREIGN KEY(session_id) REFERENCES sessions(id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_review_status ON review_queue(status);
+
+                CREATE TABLE IF NOT EXISTS binders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'binder',
+                    game_id TEXT NOT NULL DEFAULT 'all',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS binder_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    binder_id INTEGER NOT NULL,
+                    game_id TEXT NOT NULL,
+                    printing_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    set_code TEXT NOT NULL DEFAULT '',
+                    set_name TEXT NOT NULL DEFAULT '',
+                    collector_number TEXT NOT NULL DEFAULT '',
+                    finish TEXT NOT NULL DEFAULT 'nonfoil',
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    price_usd REAL,
+                    image_path TEXT,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(binder_id, game_id, printing_id, finish),
+                    FOREIGN KEY(binder_id) REFERENCES binders(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_binder_items_binder ON binder_items(binder_id);
                 """
             )
             self._conn.commit()
@@ -368,3 +401,280 @@ class CollectionDB:
                 "estimated_value_usd": round(float(row["est_val"]), 2),
                 "pending_review": int(pending),
             }
+
+    # --- Binders / Collections ---
+
+    @staticmethod
+    def _row_to_binder(r: sqlite3.Row) -> BinderRecord:
+        return BinderRecord(
+            id=r["id"],
+            name=r["name"],
+            kind=r["kind"],
+            game_id=r["game_id"],
+            description=r["description"],
+            total_cards=int(r["total_cards"]),
+            unique_cards=int(r["unique_cards"]),
+            estimated_value_usd=round(float(r["est_val"]), 2),
+            created_at=r["created_at"],
+        )
+
+    @staticmethod
+    def _row_to_binder_item(r: sqlite3.Row) -> BinderItemRecord:
+        return BinderItemRecord(
+            id=r["id"],
+            binder_id=r["binder_id"],
+            game_id=r["game_id"],
+            printing_id=r["printing_id"],
+            name=r["name"],
+            set_code=r["set_code"],
+            set_name=r["set_name"],
+            collector_number=r["collector_number"],
+            finish=r["finish"],
+            quantity=r["quantity"],
+            price_usd=r["price_usd"],
+            image_path=r["image_path"],
+            notes=r["notes"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    def create_binder(
+        self,
+        name: str,
+        kind: BinderKind = "binder",
+        game_id: str = "all",
+        description: str = "",
+    ) -> BinderRecord:
+        now = utc_now_iso()
+        clean_name = name.strip() or "Main Binder"
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO binders (name, kind, game_id, description, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (clean_name, kind, game_id, description.strip(), now),
+            )
+            self._conn.commit()
+            return BinderRecord(
+                id=cur.lastrowid,
+                name=clean_name,
+                kind=kind,
+                game_id=game_id,
+                description=description.strip(),
+                created_at=now,
+            )
+
+    def list_binders(self) -> list[BinderRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT
+                    b.*,
+                    COALESCE(SUM(bi.quantity), 0) AS total_cards,
+                    COUNT(bi.id) AS unique_cards,
+                    COALESCE(SUM(COALESCE(bi.price_usd, 0.0) * bi.quantity), 0.0) AS est_val
+                FROM binders b
+                LEFT JOIN binder_items bi ON bi.binder_id = b.id
+                GROUP BY b.id
+                ORDER BY b.id ASC
+                """
+            ).fetchall()
+            return [self._row_to_binder(r) for r in rows]
+
+    def get_binder(self, binder_id: int) -> BinderRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    b.*,
+                    COALESCE(SUM(bi.quantity), 0) AS total_cards,
+                    COUNT(bi.id) AS unique_cards,
+                    COALESCE(SUM(COALESCE(bi.price_usd, 0.0) * bi.quantity), 0.0) AS est_val
+                FROM binders b
+                LEFT JOIN binder_items bi ON bi.binder_id = b.id
+                WHERE b.id = ?
+                GROUP BY b.id
+                """,
+                (binder_id,),
+            ).fetchone()
+            return self._row_to_binder(row) if row else None
+
+    def get_or_create_default_binder(self) -> BinderRecord:
+        binders = self.list_binders()
+        if binders:
+            return binders[0]
+        return self.create_binder("Main Binder", kind="binder", game_id="all")
+
+    def delete_binder(self, binder_id: int) -> bool:
+        with self._lock:
+            with self._conn:
+                self._conn.execute("DELETE FROM binder_items WHERE binder_id = ?", (binder_id,))
+                cur = self._conn.execute("DELETE FROM binders WHERE id = ?", (binder_id,))
+                return cur.rowcount > 0
+
+    def add_scan_to_binder(
+        self,
+        binder_id: int,
+        scan: ScanRecord,
+        quantity: int = 1,
+        finish: str | None = None,
+        notes: str = "",
+    ) -> BinderItemRecord:
+        qty = max(1, int(quantity))
+        use_finish = finish if finish is not None else scan.finish
+        now = utc_now_iso()
+        with self._lock:
+            if not self._conn.execute("SELECT 1 FROM binders WHERE id = ?", (binder_id,)).fetchone():
+                raise KeyError(f"Binder {binder_id} not found")
+            self._conn.execute(
+                """
+                INSERT INTO binder_items (
+                    binder_id, game_id, printing_id, name, set_code, set_name,
+                    collector_number, finish, quantity, price_usd, image_path, notes,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(binder_id, game_id, printing_id, finish) DO UPDATE SET
+                    quantity = binder_items.quantity + excluded.quantity,
+                    price_usd = COALESCE(excluded.price_usd, binder_items.price_usd),
+                    image_path = COALESCE(excluded.image_path, binder_items.image_path),
+                    notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE binder_items.notes END,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    binder_id,
+                    scan.game_id,
+                    scan.printing_id,
+                    scan.name,
+                    scan.set_code,
+                    scan.set_name,
+                    scan.collector_number,
+                    use_finish,
+                    qty,
+                    scan.price_usd,
+                    scan.image_path,
+                    notes.strip(),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                """
+                SELECT * FROM binder_items
+                WHERE binder_id = ? AND game_id = ? AND printing_id = ? AND finish = ?
+                """,
+                (binder_id, scan.game_id, scan.printing_id, use_finish),
+            ).fetchone()
+            return self._row_to_binder_item(row)
+
+    def list_binder_items(
+        self,
+        binder_id: int,
+        game_id: str | None = None,
+        search: str | None = None,
+        limit: int = 1000,
+    ) -> list[BinderItemRecord]:
+        clauses = ["binder_id = ?"]
+        params: list = [binder_id]
+        if game_id:
+            clauses.append("game_id = ?")
+            params.append(game_id)
+        if search and search.strip():
+            like = f"%{search.strip().lower()}%"
+            clauses.append(
+                "(LOWER(name) LIKE ? OR LOWER(set_code) LIKE ? OR LOWER(collector_number) LIKE ? OR LOWER(notes) LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+        params.append(limit)
+        sql = f"SELECT * FROM binder_items WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC LIMIT ?"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [self._row_to_binder_item(r) for r in rows]
+
+    def update_binder_item(
+        self,
+        item_id: int,
+        quantity: int | None = None,
+        finish: str | None = None,
+        notes: str | None = None,
+    ) -> BinderItemRecord | None:
+        now = utc_now_iso()
+        with self._lock:
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT * FROM binder_items WHERE id = ?", (item_id,)
+                ).fetchone()
+                if not row:
+                    return None
+                new_qty = max(1, int(quantity)) if quantity is not None else int(row["quantity"])
+                new_finish = finish if finish is not None else row["finish"]
+                new_notes = notes.strip() if notes is not None else row["notes"]
+
+                if new_finish != row["finish"]:
+                    # If target finish already exists in same binder, merge quantities cleanly
+                    existing = self._conn.execute(
+                        """
+                        SELECT * FROM binder_items
+                        WHERE binder_id = ? AND game_id = ? AND printing_id = ? AND finish = ? AND id != ?
+                        """,
+                        (row["binder_id"], row["game_id"], row["printing_id"], new_finish, item_id),
+                    ).fetchone()
+                    if existing:
+                        self._conn.execute(
+                            """
+                            UPDATE binder_items
+                            SET quantity = quantity + ?, notes = CASE WHEN ? != '' THEN ? ELSE notes END, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (new_qty, new_notes, new_notes, now, existing["id"]),
+                        )
+                        self._conn.execute("DELETE FROM binder_items WHERE id = ?", (item_id,))
+                        merged = self._conn.execute(
+                            "SELECT * FROM binder_items WHERE id = ?", (existing["id"],)
+                        ).fetchone()
+                        return self._row_to_binder_item(merged)
+
+                self._conn.execute(
+                    "UPDATE binder_items SET quantity = ?, finish = ?, notes = ?, updated_at = ? WHERE id = ?",
+                    (new_qty, new_finish, new_notes, now, item_id),
+                )
+                updated = self._conn.execute(
+                    "SELECT * FROM binder_items WHERE id = ?", (item_id,)
+                ).fetchone()
+                return self._row_to_binder_item(updated)
+
+    def remove_binder_item(self, item_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM binder_items WHERE id = ?", (item_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def binder_items_as_scans(self, binder_id: int) -> list[ScanRecord]:
+        items = self.list_binder_items(binder_id, limit=10000)
+        return [
+            ScanRecord(
+                id=it.id,
+                session_id=binder_id,
+                game_id=it.game_id,
+                printing_id=it.printing_id,
+                name=it.name,
+                set_code=it.set_code,
+                set_name=it.set_name,
+                collector_number=it.collector_number,
+                finish=it.finish,
+                quantity=it.quantity,
+                confidence=1.0,
+                price_usd=it.price_usd,
+                image_path=it.image_path,
+                created_at=it.created_at,
+            )
+            for it in items
+        ]
+
+    def total_binder_cards(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(quantity), 0) AS total_cards FROM binder_items"
+            ).fetchone()
+            return int(row["total_cards"])

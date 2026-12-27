@@ -75,6 +75,13 @@ class CardMatcher:
             ):
                 by_id[c.printing_id] = c
 
+        if extraction.title_text.strip() and extraction.collector_number:
+            # Essential for Basic Lands (800+ printings of Plains/Island/etc.) when set_code is missed
+            for c in self.catalog_db.find_by_name_and_collector(
+                game_id, _clean_title_for_match(extraction.title_text), extraction.collector_number
+            ):
+                by_id[c.printing_id] = c
+
         if extraction.title_text.strip():
             for c in self.catalog_db.search_by_name(game_id, extraction.title_text, limit=40):
                 by_id[c.printing_id] = c

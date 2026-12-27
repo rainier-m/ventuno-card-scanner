@@ -52,6 +52,7 @@ class CandidateMatch(BaseModel):
 
 ScanDecision = Literal["auto_accept", "needs_review"]
 FinishType = Literal["nonfoil", "foil", "etched", "promo"]
+BinderKind = Literal["binder", "collection", "trade", "deck"]
 
 
 class MatchResult(BaseModel):
@@ -111,3 +112,33 @@ class CameraControlSpec(BaseModel):
     step: int = 1
     value: int = 0
     default: int = 0
+
+
+class BinderRecord(BaseModel):
+    id: int | None = None
+    name: str
+    kind: BinderKind = "binder"
+    game_id: str = "all"
+    description: str = ""
+    total_cards: int = 0
+    unique_cards: int = 0
+    estimated_value_usd: float = 0.0
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class BinderItemRecord(BaseModel):
+    id: int | None = None
+    binder_id: int
+    game_id: str
+    printing_id: str
+    name: str
+    set_code: str = ""
+    set_name: str = ""
+    collector_number: str = ""
+    finish: str = "nonfoil"
+    quantity: int = Field(default=1, ge=1)
+    price_usd: float | None = None
+    image_path: str | None = None
+    notes: str = ""
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
