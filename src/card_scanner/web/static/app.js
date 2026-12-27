@@ -4,6 +4,7 @@
     activeSessionId: 1,
     activeTab: "scan",
     lastScan: null,
+    lastReview: null,
     lastDiagnostics: null,
     lastDiagKey: null,
     lastReviewCount: -1,
@@ -89,16 +90,54 @@
 
   function renderLastScan(scan) {
     state.lastScan = scan;
+    state.lastReview = null;
     $("last-scan-empty").classList.add("hidden");
+    $("last-review-body").classList.add("hidden");
     $("last-scan-body").classList.remove("hidden");
     $("last-scan-name").textContent = scan.name;
     $("last-scan-set").textContent = `${scan.game_id.toUpperCase()} · ${scan.set_name || scan.set_code.toUpperCase()} #${scan.collector_number || "—"}`;
     $("last-scan-price").textContent = scan.price_usd != null ? `$${Number(scan.price_usd).toFixed(2)} USD` : "Price N/A";
-    $("last-confidence").textContent = `${Math.round((scan.confidence || 0) * 100)}%`;
+    $("last-confidence").textContent = `Accepted · ${Math.round((scan.confidence || 0) * 100)}%`;
+    $("last-confidence").className = "pill ok";
     $("last-finish-select").value = scan.finish || "nonfoil";
     if (scan.image_path) {
       $("last-scan-img").src = `/api/scans/${encodeURIComponent(scan.image_path)}`;
     }
+  }
+
+  function renderLastReview(review) {
+    state.lastReview = review;
+    $("last-scan-empty").classList.add("hidden");
+    $("last-scan-body").classList.add("hidden");
+    $("last-review-body").classList.remove("hidden");
+    $("last-confidence").textContent = `Needs Review · ${Math.round((review.confidence || 0) * 100)}%`;
+    $("last-confidence").className = "pill warn";
+    $("last-review-title").textContent = review.raw_ocr_text ? `OCR: ${review.raw_ocr_text.slice(0, 60)}` : "Needs Confirmation";
+    $("last-review-meta").textContent = `${(review.game_id || "").toUpperCase()} · ${review.reason} · Pick the right card below to confirm & save training sample:`;
+    if (review.image_path) {
+      $("last-review-img").src = `/api/scans/${encodeURIComponent(review.image_path)}`;
+    }
+    const candsWrap = $("last-review-cands");
+    candsWrap.innerHTML = "";
+    (review.candidates || []).slice(0, 4).forEach((c) => {
+      const b = document.createElement("button");
+      b.className = "btn cand-btn";
+      b.innerHTML = `<span>Confirm: ${escapeHtml(c.card.name)} (${escapeHtml((c.card.set_code || "").toUpperCase())} #${escapeHtml(c.card.collector_number)})</span><span>${Math.round((c.score || 0) * 100)}%</span>`;
+      b.addEventListener("click", () => {
+        const fin = $("last-review-finish").value || "nonfoil";
+        resolveReview(review.id, c.card.game_id, c.card.printing_id, fin);
+      });
+      candsWrap.appendChild(b);
+    });
+  }
+
+  function updateExportLinks() {
+    const scope = $("col-session-filter") ? $("col-session-filter").value : "active";
+    const qs = scope === "active" && state.activeSessionId ? `?session_id=${encodeURIComponent(state.activeSessionId)}` : "";
+    if ($("exp-archidekt")) $("exp-archidekt").href = `/api/export/archidekt${qs}`;
+    if ($("exp-csv")) $("exp-csv").href = `/api/export/csv${qs}`;
+    if ($("exp-json")) $("exp-json").href = `/api/export/json${qs}`;
+    if ($("exp-obsidian")) $("exp-obsidian").href = `/api/export/obsidian${qs}`;
   }
 
   function prependRecent(label, tag, ok = true) {
@@ -108,6 +147,25 @@
     const list = $("recent-feed");
     list.prepend(li);
     while (list.children.length > 30) list.removeChild(list.lastChild);
+  }
+
+  function renderRecentList(scans) {
+    const list = $("recent-feed");
+    list.innerHTML = "";
+    if (!scans.length) {
+      list.innerHTML = '<li class="subtle">No scans in this session yet.</li>';
+      return;
+    }
+    scans.forEach((s) => {
+      const li = document.createElement("li");
+      const dt = s.created_at ? new Date(s.created_at) : null;
+      const ts = dt && !isNaN(dt.getTime())
+        ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+        : "";
+      const finishTag = s.finish && s.finish !== "nonfoil" ? ` · ${s.finish}` : "";
+      li.innerHTML = `<span>${escapeHtml(ts ? ts + " · " : "")}${escapeHtml(s.name)} (${escapeHtml((s.set_code || "").toUpperCase())} #${escapeHtml(s.collector_number || "—")}${escapeHtml(finishTag)})</span><span class="pill ok">${Math.round((s.confidence || 0) * 100)}%</span>`;
+      list.appendChild(li);
+    });
   }
 
   async function refreshStatus() {
@@ -128,13 +186,25 @@
     $("session-value").textContent = `$${Number(data.summary.estimated_value_usd).toFixed(2)}`;
 
     // Keep Review / Collection tabs & Last Scanned Card live even if WebSocket reconnected
-    if (prevReview !== -1 && data.summary.pending_review !== prevReview && state.activeTab === "review") {
-      loadReview();
+    if (prevReview !== -1 && data.summary.pending_review !== prevReview) {
+      if (state.activeTab === "review") loadReview();
     }
     if (prevCol !== -1 && data.summary.total_cards !== prevCol) {
       if (state.activeTab === "collection") loadCollection();
       hydrateLatestScan();
     }
+
+    // If the most recent scan is waiting in the Review Queue, show it inline right on the Scan tab
+    if (
+      data.latest_pending_review &&
+      data.last_diagnostics &&
+      data.last_diagnostics.decision === "needs_review" &&
+      (!state.lastReview || state.lastReview.id !== data.latest_pending_review.id)
+    ) {
+      renderLastReview(data.latest_pending_review);
+    }
+
+    updateExportLinks();
 
     const m = data.metrics || {};
     if (m.trigger_state === "locked") {
@@ -222,9 +292,21 @@
 
   async function hydrateLatestScan() {
     try {
-      const data = await api("/api/collection?limit=1");
-      if (data.items && data.items.length && (!state.lastScan || state.lastScan.id !== data.items[0].id)) {
-        renderLastScan(data.items[0]);
+      const qs = state.activeSessionId ? `session_id=${encodeURIComponent(state.activeSessionId)}&limit=15` : "limit=15";
+      const data = await api(`/api/collection?${qs}`);
+      const items = data.items || [];
+      renderRecentList(items);
+      if (items.length) {
+        if (!state.lastReview && (!state.lastScan || state.lastScan.id !== items[0].id)) {
+          renderLastScan(items[0]);
+        }
+      } else if (!state.lastReview) {
+        state.lastScan = null;
+        $("last-scan-body").classList.add("hidden");
+        $("last-review-body").classList.add("hidden");
+        $("last-scan-empty").classList.remove("hidden");
+        $("last-confidence").textContent = "—";
+        $("last-confidence").className = "pill";
       }
     } catch (_) {}
   }
@@ -263,6 +345,12 @@
             <span class="pill warn">${escapeHtml(item.reason)}</span>
             <p class="subtle">Game: ${escapeHtml((item.game_id || "").toUpperCase())} · ${Math.round((item.confidence || 0) * 100)}%</p>
             <p class="subtle">OCR: ${escapeHtml(item.raw_ocr_text || "(empty)")}</p>
+            <select class="rev-finish" style="margin-top:6px;">
+              <option value="nonfoil">Non-Foil</option>
+              <option value="foil">Foil</option>
+              <option value="etched">Etched</option>
+              <option value="promo">Promo</option>
+            </select>
           </div>
         </div>
         <div class="cand-list"></div>
@@ -272,12 +360,13 @@
         </div>
         <div class="rev-search-results"></div>
       `;
+      const finishSel = card.querySelector(".rev-finish");
       const candList = card.querySelector(".cand-list");
       (item.candidates || []).forEach((c) => {
         const b = document.createElement("button");
         b.className = "btn cand-btn";
         b.innerHTML = `<span>${escapeHtml(c.card.name)} (${escapeHtml((c.card.set_code || "").toUpperCase())} #${escapeHtml(c.card.collector_number)})</span><span>${Math.round((c.score || 0) * 100)}%</span>`;
-        b.addEventListener("click", () => resolveReview(item.id, c.card.game_id, c.card.printing_id));
+        b.addEventListener("click", () => resolveReview(item.id, c.card.game_id, c.card.printing_id, finishSel.value));
         candList.appendChild(b);
       });
 
@@ -292,7 +381,7 @@
           const b = document.createElement("button");
           b.className = "btn cand-btn";
           b.textContent = `${c.name} (${c.set_code.toUpperCase()} #${c.collector_number})`;
-          b.addEventListener("click", () => resolveReview(item.id, c.game_id, c.printing_id));
+          b.addEventListener("click", () => resolveReview(item.id, c.game_id, c.printing_id, finishSel.value));
           resultsBox.appendChild(b);
         });
       });
@@ -307,27 +396,32 @@
     });
   }
 
-  async function resolveReview(reviewId, gameId, printingId) {
+  async function resolveReview(reviewId, gameId, printingId, finish = "nonfoil") {
     const res = await api(`/api/review/${reviewId}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ game_id: gameId, printing_id: printingId, finish: "nonfoil" }),
+      body: JSON.stringify({ game_id: gameId, printing_id: printingId, finish }),
     });
+    renderLastScan(res);
     showToast(
       res.training_sample_saved
         ? "Card confirmed & lossless training sample saved!"
         : "Card confirmed into collection"
     );
     loadReview();
+    hydrateLatestScan();
     refreshStatus();
   }
 
   async function loadCollection() {
     const q = $("col-search").value.trim();
     const g = $("col-game-filter").value;
+    const scope = $("col-session-filter") ? $("col-session-filter").value : "active";
     const params = new URLSearchParams();
+    if (scope === "active" && state.activeSessionId) params.set("session_id", String(state.activeSessionId));
     if (q) params.set("search", q);
     if (g) params.set("game_id", g);
+    updateExportLinks();
     const data = await api(`/api/collection?${params.toString()}`);
     $("collection-stats").textContent = `${data.summary.total_cards} cards · $${Number(data.summary.estimated_value_usd).toFixed(2)} est.`;
     const tbody = $("collection-tbody");
@@ -408,24 +502,36 @@
   });
 
   $("session-select").addEventListener("change", async (e) => {
+    const sid = Number(e.target.value);
+    state.activeSessionId = sid;
+    state.lastScan = null;
+    state.lastReview = null;
     await api("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ active_session_id: Number(e.target.value) }),
+      body: JSON.stringify({ active_session_id: sid }),
     });
-    refreshStatus();
+    await refreshStatus();
+    await hydrateLatestScan();
+    if (state.activeTab === "collection") loadCollection();
   });
 
   $("new-session-btn").addEventListener("click", async () => {
     const name = prompt("New scan session name:", "Box " + new Date().toLocaleDateString());
     if (!name) return;
-    await api("/api/sessions", {
+    const created = await api("/api/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, game_id: state.activeGame }),
     });
+    state.activeSessionId = created.id;
+    state.lastScan = null;
+    state.lastReview = null;
     await loadSessions();
-    refreshStatus();
+    await refreshStatus();
+    await hydrateLatestScan();
+    if (state.activeTab === "collection") loadCollection();
+    showToast(`Switched to clean session "${name}"`);
   });
 
   $("auto-scan-toggle").addEventListener("change", async (e) => {
@@ -453,8 +559,15 @@
     try {
       const res = await api("/api/scan/trigger", { method: "POST" });
       if (res.diagnostics) renderDiagnostics(res.diagnostics);
+      if (res.decision === "auto_accept" && res.scan) {
+        renderLastScan(res.scan);
+        hydrateLatestScan();
+      } else if (res.decision === "needs_review" && res.review) {
+        renderLastReview(res.review);
+      }
       if (res.decision === "no_card") showToast("No 63x88mm card detected in frame");
       if (res.decision === "no_frame") showToast("Camera frame unavailable");
+      refreshStatus();
     } catch (err) {
       showToast("Scan error: " + err.message);
     } finally {
@@ -498,19 +611,29 @@
     }
   });
 
+  $("last-review-discard-btn").addEventListener("click", async () => {
+    if (!state.lastReview) return;
+    await api(`/api/review/${state.lastReview.id}/discard`, { method: "POST" });
+    state.lastReview = null;
+    $("last-review-body").classList.add("hidden");
+    showToast("Review item discarded");
+    await hydrateLatestScan();
+    refreshStatus();
+  });
+
   $("last-undo-btn").addEventListener("click", async () => {
     if (!state.lastScan) return;
     await api(`/api/collection/${state.lastScan.id}`, { method: "DELETE" });
     showToast(`Removed ${state.lastScan.name}`);
     state.lastScan = null;
-    $("last-scan-body").classList.add("hidden");
-    $("last-scan-empty").classList.remove("hidden");
+    await hydrateLatestScan();
     refreshStatus();
   });
 
   $("refresh-review-btn").addEventListener("click", loadReview);
   $("col-search").addEventListener("input", loadCollection);
   $("col-game-filter").addEventListener("change", loadCollection);
+  $("col-session-filter").addEventListener("change", loadCollection);
 
   $("banner-sync-btn").addEventListener("click", async () => {
     const gid = state.activeGame === "auto" ? "mtg" : state.activeGame;
@@ -645,9 +768,10 @@
         if (state.activeTab === "collection") loadCollection();
         refreshStatus();
       } else if (msg.type === "scan_review" && msg.review) {
+        renderLastReview(msg.review);
         prependRecent(`Review: ${msg.review.raw_ocr_text || msg.review.reason}`, "REVIEW", false);
         playChime(false);
-        showToast("Flagged scan added to Review Queue");
+        showToast("Needs confirmation — pick the right card on the Scan or Review tab");
         if (state.activeTab === "review") loadReview();
         refreshStatus();
       }

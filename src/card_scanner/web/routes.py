@@ -80,6 +80,8 @@ def build_router(
     @router.get("/api/status")
     def get_status() -> dict:
         summary = engine.collection_db.collection_summary(engine.active_session_id)
+        pending = engine.collection_db.list_review_items("pending")
+        latest_review = pending[-1].model_dump() if pending else None
         ts = get_tailscale_status()
         return {
             "active_game": engine.active_game,
@@ -97,6 +99,7 @@ def build_router(
             "pokewallet_configured": config.pokewallet_api_key is not None,
             "tailscale": ts.model_dump(),
             "last_diagnostics": engine.get_last_diagnostics(),
+            "latest_pending_review": latest_review,
         }
 
     @router.get("/api/diagnostics")

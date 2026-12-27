@@ -16,7 +16,11 @@ from card_scanner.storage.catalog_db import CatalogDB
 SCRYFALL_BULK_URL = "https://api.scryfall.com/bulk-data/default-cards"
 USER_AGENT = "VentunoCardScanner/0.1 (local-hobby-scanner)"
 
-_MTG_STOP_TOKENS = {"EN", "JP", "DE", "FR", "IT", "ES", "PT", "RU", "KO", "ZHS", "ZHT", "TM", "WOTC"}
+_MTG_STOP_TOKENS = {
+    "EN", "JP", "DE", "FR", "IT", "ES", "PT", "RU", "KO", "ZHS", "ZHT", "TM", "WOTC",
+    "THE", "AND", "FOR", "YOUR", "CARD", "HAND", "LAND", "MANA", "TURN", "LIFE",
+    "INTO", "FROM", "WITH", "THAT", "THIS", "HAVE", "EACH", "WHEN", "PLAY", "CAST",
+}
 
 
 class MagicAdapter(CatalogAdapter):
@@ -59,15 +63,15 @@ class MagicAdapter(CatalogAdapter):
         if m_slash:
             collector_number = m_slash.group(1)
 
-        # Pattern 2a: Modern 2024+ footer "R 0087" / "U 0254" (rarity letter before collector number)
+        # Pattern 2a: Modern 2024+ footer "R 0087" / "U 0254" / "P 0437" (rarity letter before collector number)
         if not collector_number:
-            m_rarity_first = re.search(r"\b[CURMLST]\s+(\d{1,4}[A-Za-z]?)\b", collector_block)
+            m_rarity_first = re.search(r"\b[CURMLSTP]\s+(\d{1,4}[A-Za-z]?)\b", collector_block)
             if m_rarity_first:
                 collector_number = m_rarity_first.group(1)
 
         # Pattern 2b: Classic M15 footer "0378 U" / "378 R" / "0378 M" / "0378 C"
         if not collector_number:
-            m_rarity = re.search(r"\b(\d{1,4}[A-Za-z]?)\s+[CURMLST]\b", collector_block)
+            m_rarity = re.search(r"\b(\d{1,4}[A-Za-z]?)\s+[CURMLSTP]\b", collector_block)
             if m_rarity:
                 collector_number = m_rarity.group(1)
 
@@ -76,12 +80,13 @@ class MagicAdapter(CatalogAdapter):
             if m_num:
                 collector_number = m_num.group(1)
 
-        # Set code: 3-4 uppercase alphanumeric token not in language/stop list (preferring before • or EN)
-        m_dot = re.search(r"\b([A-Z0-9]{3,4})\s*[•·\-]\s*[A-Z]{2}\b", collector_block.upper())
+        # Set code: 3-4 ALL-CAPS alphanumeric token (avoids lowercase rules text like "your" / "hand")
+        # Supports non-foil dot (FRA • EN) and foil star (FRA ★ EN / FRA * EN)
+        m_dot = re.search(r"\b([A-Z0-9]{3,4})\s*[•·\-\*★]\s*[A-Z]{2}\b", collector_block)
         if m_dot and m_dot.group(1) not in _MTG_STOP_TOKENS:
             set_code = m_dot.group(1)
         else:
-            for tok in re.findall(r"\b([A-Z]{3,4})\b", collector_block.upper()):
+            for tok in re.findall(r"\b([A-Z]{3,4})\b", collector_block):
                 if tok not in _MTG_STOP_TOKENS:
                     set_code = tok
                     break

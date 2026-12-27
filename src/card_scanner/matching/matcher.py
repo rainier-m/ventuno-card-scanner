@@ -22,9 +22,7 @@ def _clean_title_for_match(text: str) -> str:
     return cleaned.strip()
 
 
-def _name_similarity(query: str, target: str) -> float:
-    q = _clean_title_for_match(query)
-    t = target.strip().lower()
+def _single_name_similarity(q: str, t: str) -> float:
     if not q or not t:
         return 0.0
     if q == t:
@@ -33,6 +31,22 @@ def _name_similarity(query: str, target: str) -> float:
     r_full = fuzz.ratio(q, t) / 100.0
     r_sort = fuzz.token_sort_ratio(q, t) / 100.0
     return float(max(r_sort, 0.5 * r_full + 0.5 * r_sort))
+
+
+def _name_similarity(query: str, target: str) -> float:
+    q = _clean_title_for_match(query)
+    t = target.strip().lower()
+    if not q or not t:
+        return 0.0
+    best = _single_name_similarity(q, t)
+    # Match double-faced / split / adventure / omen cards ("Front Face // Back Face")
+    # against each individual face name when OCR only sees the top title bar.
+    if " // " in t:
+        for face in t.split(" // "):
+            face_clean = face.strip()
+            if face_clean:
+                best = max(best, _single_name_similarity(q, face_clean))
+    return best
 
 
 class CardMatcher:

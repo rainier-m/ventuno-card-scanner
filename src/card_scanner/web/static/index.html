@@ -97,6 +97,25 @@
                 </div>
               </div>
             </div>
+            <div id="last-review-body" class="hidden">
+              <div class="last-card">
+                <img id="last-review-img" alt="Pending review card crop" />
+                <div class="last-card-meta">
+                  <h3 id="last-review-title">Needs Review</h3>
+                  <p id="last-review-meta" class="subtle"></p>
+                  <div class="inline-controls">
+                    <select id="last-review-finish">
+                      <option value="nonfoil">Non-Foil</option>
+                      <option value="foil">Foil</option>
+                      <option value="etched">Etched</option>
+                      <option value="promo">Promo</option>
+                    </select>
+                    <button id="last-review-discard-btn" class="btn btn-danger btn-sm">Discard</button>
+                  </div>
+                </div>
+              </div>
+              <div id="last-review-cands" class="cand-list" style="margin-top:10px;"></div>
+            </div>
           </div>
 
           <div class="card-panel">
@@ -139,14 +158,18 @@
             <p class="subtle" id="collection-stats">0 cards · $0.00 est.</p>
           </div>
           <div class="export-row">
-            <a class="btn btn-sm" href="/api/export/archidekt">Archidekt CSV</a>
-            <a class="btn btn-sm" href="/api/export/csv">Generic CSV</a>
-            <a class="btn btn-sm" href="/api/export/json">JSON</a>
-            <a class="btn btn-sm btn-primary" href="/api/export/obsidian">Obsidian MD</a>
+            <a id="exp-archidekt" class="btn btn-sm" href="/api/export/archidekt">Archidekt CSV</a>
+            <a id="exp-csv" class="btn btn-sm" href="/api/export/csv">Generic CSV</a>
+            <a id="exp-json" class="btn btn-sm" href="/api/export/json">JSON</a>
+            <a id="exp-obsidian" class="btn btn-sm btn-primary" href="/api/export/obsidian">Obsidian MD</a>
           </div>
         </div>
         <div class="filter-row">
           <input type="search" id="col-search" placeholder="Filter by name, set, or number..." />
+          <select id="col-session-filter">
+            <option value="active">Active Session</option>
+            <option value="all">All Sessions</option>
+          </select>
           <select id="col-game-filter">
             <option value="">All Games</option>
             <option value="mtg">Magic: The Gathering</option>

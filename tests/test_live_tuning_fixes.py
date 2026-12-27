@@ -223,3 +223,86 @@ def test_motion_settle_blocks_contour_dropout_with_lighting_shift_and_side_motio
     assert trigger.update(frame, has_card=True, timestamp_ms=5900.0, card_crop=crop, card_contour=contour) is False
     assert trigger.update(frame, has_card=True, timestamp_ms=6350.0, card_crop=crop, card_contour=contour) is True
     assert trigger.state == "locked"
+
+
+def test_matcher_auto_accepts_split_adventure_card_carnivorous_cultivator_enroot(tmp_data_dir: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-437",
+                name="Carnivorous Cultivator // Enroot",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="437",
+                card_type="Creature — Elf Warlock // Sorcery",
+                price_usd=0.80,
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-100",
+                name="Carnivorous Cultivator // Enroot",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="100",
+                card_type="Creature — Elf Warlock // Sorcery",
+                price_usd=0.99,
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-430",
+                name="Carnivorous Cultivator // Enroot",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="430",
+                card_type="Creature — Elf Warlock // Sorcery",
+                price_usd=0.99,
+            ),
+        ]
+    )
+    matcher = CardMatcher(db, ThumbnailCache(tmp_data_dir / "thumbs", db, enabled=False))
+    # Exact live foil OCR output from Ventuno Q ("Cultvafor" typo + collector #0437)
+    ext = OcrExtraction(
+        game_id="mtg",
+        title_text="Carnivorous Cultvafor",
+        set_code=None,
+        collector_number="0437",
+        type_line="Creature Elf Warlock",
+        raw_lines=["Carnivorous", "Cultvafor", "Creature", "Elf Warlock", "0437"],
+        ocr_confidence=0.965,
+    )
+    res = matcher.match("mtg", ext)
+    assert res.decision == "auto_accept"
+    assert res.matched_card is not None
+    assert res.matched_card.printing_id == "fra-437"
+
+
+def test_mtg_adapter_ignores_lowercase_rules_text_and_parses_foil_promo_footer():
+    from card_scanner.catalogs.mtg import MagicAdapter
+
+    adapter = MagicAdapter()
+    ext_rules = adapter.parse_ocr_lines(
+        lines=["Carnivorous Cultivator", "Creature Elf Warlock", "to your hand.", "0437", "Bundle"],
+        roi_texts={"title": "Carnivorous Cultivator", "collector": "to your hand.\n0437 Bundle"},
+    )
+    assert ext_rules.collector_number == "0437"
+    assert ext_rules.set_code is None  # Must NOT match lowercase "your"!
+
+    ext_foil = adapter.parse_ocr_lines(
+        lines=["Carnivorous Cultivator", "P 0437 Bundle", "FRA ★ EN"],
+        roi_texts={"title": "Carnivorous Cultivator", "collector": "P 0437 Bundle\nFRA ★ EN"},
+    )
+    assert ext_foil.collector_number == "0437"
+    assert ext_foil.set_code == "FRA"
+
+
+def test_portal_sync_hooks_inline_review_recent_hydration_and_session_scope():
+    html = Path("src/card_scanner/web/static/index.html").read_text(encoding="utf-8")
+    js = Path("src/card_scanner/web/static/app.js").read_text(encoding="utf-8")
+    assert 'id="last-review-body"' in html
+    assert 'id="col-session-filter"' in html
+    assert "renderLastReview" in js
+    assert "renderRecentList" in js
+    assert "updateExportLinks" in js
+    assert "latest_pending_review" in js
