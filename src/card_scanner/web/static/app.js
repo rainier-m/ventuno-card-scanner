@@ -9,6 +9,7 @@
     lastScan: null,
     lastReview: null,
     reassignScan: null,
+    activeBinderItem: null,
     lastDiagnostics: null,
     lastDiagKey: null,
     lastReviewCount: -1,
@@ -517,6 +518,15 @@
     const b = data.binder;
     const items = data.items || [];
     $("binder-stats").textContent = `${b.name} (${b.kind}) · ${b.total_cards} cards · ${b.unique_cards} unique · $${Number(b.estimated_value_usd).toFixed(2)} est.`;
+    if ($("binder-desc")) {
+      if (b.description) {
+        $("binder-desc").textContent = b.description;
+        $("binder-desc").classList.remove("hidden");
+      } else {
+        $("binder-desc").textContent = "";
+        $("binder-desc").classList.add("hidden");
+      }
+    }
 
     const grid = $("binder-grid");
     const tbody = $("binder-tbody");
@@ -524,8 +534,8 @@
     tbody.innerHTML = "";
 
     if (!items.length) {
-      grid.innerHTML = '<div class="empty-state">This binder is empty. Scan a card and click <strong>+ Add to Binder</strong> under Last Scanned Card!</div>';
-      tbody.innerHTML = '<tr><td colspan="7" class="subtle">No cards in this binder yet.</td></tr>';
+      grid.innerHTML = '<div class="empty-state">This binder is empty. Scan a card and click <strong>+ Add This Card to Binder</strong> under Last Scanned Card!</div>';
+      tbody.innerHTML = '<tr><td colspan="8" class="subtle">No cards in this binder yet.</td></tr>';
       return;
     }
 
@@ -539,24 +549,32 @@
       const finishBadge = it.finish && it.finish !== "nonfoil"
         ? `<span class="binder-finish-badge">${escapeHtml(it.finish)}</span>`
         : "";
+      const noteHtml = it.notes ? `<p class="binder-note-line" title="${escapeHtml(it.notes)}">${escapeHtml(it.notes)}</p>` : "";
       slot.innerHTML = `
-        <div class="binder-slot-img-wrap">
+        <div class="binder-slot-img-wrap" title="Click to view &amp; edit card">
           ${imgHtml}
           ${finishBadge}
           <span class="binder-qty-badge">×${escapeHtml(it.quantity)}</span>
         </div>
         <div class="binder-slot-meta">
-          <h4>${escapeHtml(it.name)}</h4>
+          <h4 title="Click to view &amp; edit">${escapeHtml(it.name)}</h4>
           <p class="subtle">${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")} · ${it.price_usd != null ? "$" + Number(it.price_usd).toFixed(2) : "—"}</p>
+          ${noteHtml}
           <div class="binder-slot-actions">
             <div>
               <button class="btn btn-sm b-dec" title="Decrease quantity">−</button>
               <button class="btn btn-sm b-inc" title="Increase quantity">+</button>
             </div>
-            <button class="btn btn-danger btn-sm b-del" title="Remove from binder">×</button>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-sm b-edit" title="View &amp; edit card details">Edit</button>
+              <button class="btn btn-danger btn-sm b-del" title="Remove from binder">×</button>
+            </div>
           </div>
         </div>
       `;
+      slot.querySelector(".binder-slot-img-wrap").addEventListener("click", () => openBinderItemModal(it));
+      slot.querySelector("h4").addEventListener("click", () => openBinderItemModal(it));
+      slot.querySelector(".b-edit").addEventListener("click", () => openBinderItemModal(it));
       slot.querySelector(".b-dec").addEventListener("click", async () => {
         if (it.quantity <= 1) {
           await api(`/api/binders/items/${it.id}`, { method: "DELETE" });
@@ -591,15 +609,79 @@
         <td>${escapeHtml(it.name)}</td>
         <td>${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")}</td>
         <td>${escapeHtml(it.finish)}</td>
+        <td class="subtle">${escapeHtml(it.notes || "—")}</td>
         <td>${it.price_usd != null ? "$" + Number(it.price_usd).toFixed(2) : "—"}</td>
-        <td><button class="btn btn-danger btn-sm">×</button></td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-sm bt-edit">View / Edit</button>
+          <button class="btn btn-danger btn-sm bt-del">×</button>
+        </td>
       `;
-      tr.querySelector("button").addEventListener("click", async () => {
+      tr.querySelector(".bt-edit").addEventListener("click", () => openBinderItemModal(it));
+      tr.querySelector(".bt-del").addEventListener("click", async () => {
         await api(`/api/binders/items/${it.id}`, { method: "DELETE" });
         await loadBinders(true);
       });
       tbody.appendChild(tr);
     });
+  }
+
+  function openEditBinderModal() {
+    const cur = state.binders.find((b) => b.id === state.activeBinderId);
+    if (!cur) return;
+    $("edit-binder-name").value = cur.name || "";
+    $("edit-binder-kind").value = cur.kind || "binder";
+    $("edit-binder-game").value = cur.game_id || "all";
+    $("edit-binder-desc").value = cur.description || "";
+    $("edit-binder-modal").classList.remove("hidden");
+    $("edit-binder-name").focus();
+  }
+
+  function closeEditBinderModal() {
+    $("edit-binder-modal").classList.add("hidden");
+  }
+
+  function openBinderItemModal(item) {
+    state.activeBinderItem = item;
+    $("bitem-name").textContent = item.name;
+    $("bitem-meta").textContent = `${(item.game_id || "").toUpperCase()} · ${item.set_name || (item.set_code || "").toUpperCase()} #${item.collector_number || "—"}`;
+    const unit = item.price_usd != null ? `$${Number(item.price_usd).toFixed(2)} ea` : "Price N/A";
+    const total = item.price_usd != null ? ` · $${(Number(item.price_usd) * item.quantity).toFixed(2)} total` : "";
+    $("bitem-price").textContent = `${unit}${total}`;
+    $("bitem-qty").value = item.quantity;
+    $("bitem-finish").value = item.finish || "nonfoil";
+    $("bitem-notes").value = item.notes || "";
+
+    if (item.image_path) {
+      const url = `/api/scans/${encodeURIComponent(item.image_path)}`;
+      $("bitem-img").src = url;
+      $("bitem-img-link").href = url;
+      $("bitem-img-link").classList.remove("hidden");
+      $("bitem-no-img").classList.add("hidden");
+    } else {
+      $("bitem-img-link").classList.add("hidden");
+      $("bitem-no-img").classList.remove("hidden");
+    }
+
+    const moveSel = $("bitem-move-binder");
+    moveSel.innerHTML = "";
+    state.binders.forEach((b) => {
+      const opt = document.createElement("option");
+      opt.value = b.id;
+      opt.textContent = b.name;
+      if (b.id === item.binder_id) opt.selected = true;
+      moveSel.appendChild(opt);
+    });
+    $("binder-item-modal").classList.remove("hidden");
+  }
+
+  function closeBinderItemModal() {
+    state.activeBinderItem = null;
+    $("binder-item-modal").classList.add("hidden");
+  }
+
+  function switchToTab(tabName) {
+    const btn = document.querySelector(`.tab[data-tab="${tabName}"]`);
+    if (btn) btn.click();
   }
 
   async function loadCollection() {
@@ -922,9 +1004,79 @@
     }
   });
 
+  $("last-view-binder-btn").addEventListener("click", () => switchToTab("binders"));
   $("last-new-binder-btn").addEventListener("click", promptCreateBinder);
   $("last-review-new-binder-btn").addEventListener("click", promptCreateBinder);
   $("new-binder-btn").addEventListener("click", promptCreateBinder);
+  $("edit-binder-btn").addEventListener("click", openEditBinderModal);
+  $("edit-binder-close-btn").addEventListener("click", closeEditBinderModal);
+  $("edit-binder-cancel-btn").addEventListener("click", closeEditBinderModal);
+
+  $("edit-binder-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.activeBinderId) return;
+    await api(`/api/binders/${state.activeBinderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: $("edit-binder-name").value.trim(),
+        kind: $("edit-binder-kind").value,
+        game_id: $("edit-binder-game").value,
+        description: $("edit-binder-desc").value.trim(),
+      }),
+    });
+    closeEditBinderModal();
+    await loadBinders(true);
+    showToast("Binder updated");
+  });
+
+  $("bitem-close-btn").addEventListener("click", closeBinderItemModal);
+  $("bitem-cancel-btn").addEventListener("click", closeBinderItemModal);
+  $("bitem-qty-dec").addEventListener("click", () => {
+    $("bitem-qty").value = Math.max(1, Number($("bitem-qty").value || 1) - 1);
+  });
+  $("bitem-qty-inc").addEventListener("click", () => {
+    $("bitem-qty").value = Math.max(1, Number($("bitem-qty").value || 1) + 1);
+  });
+
+  $("bitem-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const item = state.activeBinderItem;
+    if (!item) return;
+    const qty = Math.max(1, Number($("bitem-qty").value || 1));
+    const fin = $("bitem-finish").value || "nonfoil";
+    const notes = $("bitem-notes").value.trim();
+    const targetBinderId = Number($("bitem-move-binder").value);
+
+    const updated = await api(`/api/binders/items/${item.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ quantity: qty, finish: fin, notes }),
+    });
+    if (targetBinderId && targetBinderId !== updated.binder_id) {
+      await api(`/api/binders/items/${updated.id}/move`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_binder_id: targetBinderId }),
+      });
+      showToast(`Saved & moved ${item.name} to another binder`);
+    } else {
+      showToast(`Saved changes to ${item.name}`);
+    }
+    closeBinderItemModal();
+    await loadBinders(true);
+    refreshStatus();
+  });
+
+  $("bitem-delete-btn").addEventListener("click", async () => {
+    const item = state.activeBinderItem;
+    if (!item) return;
+    await api(`/api/binders/items/${item.id}`, { method: "DELETE" });
+    closeBinderItemModal();
+    await loadBinders(true);
+    refreshStatus();
+    showToast(`Removed ${item.name} from binder`);
+  });
 
   $("last-review-search").addEventListener("input", async () => {
     if (!state.lastReview) return;

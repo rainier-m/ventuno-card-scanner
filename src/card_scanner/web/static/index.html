@@ -101,6 +101,7 @@
                 <div class="binder-bar">
                   <select id="last-binder-select" aria-label="Target Binder"></select>
                   <button id="last-add-binder-btn" class="btn btn-primary btn-sm">+ Add This Card to Binder</button>
+                  <button id="last-view-binder-btn" class="btn btn-sm" title="Open the selected binder">View Binder</button>
                   <button id="last-new-binder-btn" class="btn btn-sm" title="Create a new binder or collection">+ New</button>
                 </div>
               </div>
@@ -206,6 +207,7 @@
                 <th>Card Name</th>
                 <th>Set / #</th>
                 <th>Finish</th>
+                <th>Notes</th>
                 <th>Est. USD</th>
                 <th></th>
               </tr>
@@ -223,9 +225,11 @@
           <div>
             <h2>Binders &amp; Curated Collections</h2>
             <p class="subtle" id="binder-stats">0 cards · 0 unique · $0.00 est.</p>
+            <p class="subtle hidden" id="binder-desc"></p>
           </div>
           <div class="export-row">
             <select id="binder-select" aria-label="Active Binder"></select>
+            <button id="edit-binder-btn" class="btn btn-sm">Edit Binder</button>
             <button id="new-binder-btn" class="btn btn-sm btn-primary">+ New Binder</button>
             <button id="delete-binder-btn" class="btn btn-danger btn-sm">Delete</button>
           </div>
@@ -273,6 +277,7 @@
                 <th>Card Name</th>
                 <th>Set / #</th>
                 <th>Finish</th>
+                <th>Notes</th>
                 <th>Est. USD</th>
                 <th></th>
               </tr>
@@ -381,6 +386,87 @@
       <div class="action-row" style="justify-content:space-between;">
         <button id="reassign-reopen-btn" class="btn btn-sm">Send Back to Review Queue</button>
         <button id="reassign-cancel-btn" class="btn btn-sm">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EDIT BINDER MODAL -->
+  <div id="edit-binder-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="edit-binder-title">
+    <div class="modal-card">
+      <div class="panel-header">
+        <h2 id="edit-binder-title">Edit Binder Details</h2>
+        <button id="edit-binder-close-btn" class="btn btn-sm">×</button>
+      </div>
+      <form id="edit-binder-form" class="form-grid">
+        <label class="subtle">Binder Name</label>
+        <input type="text" id="edit-binder-name" required maxlength="120" />
+        <label class="subtle">Type</label>
+        <select id="edit-binder-kind">
+          <option value="binder">Binder</option>
+          <option value="collection">Collection</option>
+          <option value="trade">Trade Binder</option>
+          <option value="deck">Deck</option>
+        </select>
+        <label class="subtle">Game Focus</label>
+        <select id="edit-binder-game">
+          <option value="all">All Games</option>
+          <option value="mtg">Magic: The Gathering</option>
+          <option value="cyberpunk">Cyberpunk TCG</option>
+          <option value="sorcery">Sorcery: Contested Realm</option>
+        </select>
+        <label class="subtle">Description</label>
+        <textarea id="edit-binder-desc" rows="3" placeholder="Optional description (e.g. Reality Fracture foils &amp; rares)"></textarea>
+        <div class="action-row" style="justify-content:flex-end;">
+          <button type="button" id="edit-binder-cancel-btn" class="btn btn-sm">Cancel</button>
+          <button type="submit" class="btn btn-sm btn-primary">Save Binder</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- VIEW / EDIT BINDER CARD MODAL -->
+  <div id="binder-item-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bitem-title">
+    <div class="modal-card modal-wide">
+      <div class="panel-header">
+        <h2 id="bitem-title">Card Details</h2>
+        <button id="bitem-close-btn" class="btn btn-sm">×</button>
+      </div>
+      <div class="bitem-layout">
+        <div class="bitem-preview">
+          <a id="bitem-img-link" href="#" target="_blank" rel="noopener">
+            <img id="bitem-img" alt="Scanned card full preview" />
+          </a>
+          <p id="bitem-no-img" class="empty-state hidden">No local scan image attached.</p>
+        </div>
+        <form id="bitem-form" class="bitem-fields">
+          <h3 id="bitem-name" style="margin:0;"></h3>
+          <p id="bitem-meta" class="subtle"></p>
+          <p id="bitem-price" class="price"></p>
+          <label class="subtle">Quantity</label>
+          <div class="inline-controls" style="margin-top:0;">
+            <button type="button" id="bitem-qty-dec" class="btn btn-sm">−</button>
+            <input type="number" id="bitem-qty" min="1" value="1" style="width:84px;text-align:center;" />
+            <button type="button" id="bitem-qty-inc" class="btn btn-sm">+</button>
+          </div>
+          <label class="subtle">Finish</label>
+          <select id="bitem-finish">
+            <option value="nonfoil">Non-Foil</option>
+            <option value="foil">Foil</option>
+            <option value="etched">Etched</option>
+            <option value="promo">Promo</option>
+          </select>
+          <label class="subtle">Condition / Notes</label>
+          <textarea id="bitem-notes" rows="3" placeholder="e.g. NM pack-fresh, trade value, sleeve color..."></textarea>
+          <label class="subtle">Binder</label>
+          <select id="bitem-move-binder"></select>
+          <div class="action-row" style="justify-content:space-between;margin-top:12px;">
+            <button type="button" id="bitem-delete-btn" class="btn btn-danger btn-sm">Remove</button>
+            <div class="export-row">
+              <button type="button" id="bitem-cancel-btn" class="btn btn-sm">Close</button>
+              <button type="submit" class="btn btn-sm btn-primary">Save Changes</button>
+            </div>
+          </div>
+        </form>
       </div>
     </div>
   </div>

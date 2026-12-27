@@ -66,6 +66,17 @@ class BinderCreateBody(BaseModel):
     description: str = ""
 
 
+class BinderPatchBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    kind: BinderKind | None = None
+    game_id: str | None = None
+    description: str | None = None
+
+
+class BinderItemMoveBody(BaseModel):
+    target_binder_id: int
+
+
 class BinderAddFromScanBody(BaseModel):
     scan_id: int
     quantity: int = Field(default=1, ge=1)
@@ -449,6 +460,19 @@ def build_router(
         )
         return binder.model_dump()
 
+    @router.patch("/api/binders/{binder_id}")
+    def patch_binder(binder_id: int, body: BinderPatchBody) -> dict:
+        updated = engine.collection_db.update_binder(
+            binder_id,
+            name=body.name,
+            kind=body.kind,
+            game_id=body.game_id,
+            description=body.description,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        return updated.model_dump()
+
     @router.delete("/api/binders/{binder_id}")
     def delete_binder(binder_id: int) -> dict:
         ok = engine.collection_db.delete_binder(binder_id)
@@ -529,6 +553,16 @@ def build_router(
         if updated is None:
             raise HTTPException(status_code=404, detail="Binder item not found")
         return updated.model_dump()
+
+    @router.post("/api/binders/items/{item_id}/move")
+    def move_binder_item(item_id: int, body: BinderItemMoveBody) -> dict:
+        try:
+            moved = engine.collection_db.move_binder_item(item_id, body.target_binder_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Target binder not found")
+        if moved is None:
+            raise HTTPException(status_code=404, detail="Binder item not found")
+        return moved.model_dump()
 
     @router.delete("/api/binders/items/{item_id}")
     def delete_binder_item(item_id: int) -> dict:

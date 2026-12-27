@@ -44,13 +44,14 @@ body {
 
 .topbar-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
-select, input[type="text"], input[type="search"], input[type="file"] {
+select, input[type="text"], input[type="search"], input[type="file"], input[type="number"], textarea {
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 8px 10px;
   font-size: 0.9rem;
+  font-family: inherit;
 }
 
 .tabs {
@@ -374,6 +375,42 @@ select, input[type="text"], input[type="search"], input[type="file"] {
   max-width: 540px;
   max-height: 92vh;
   overflow-y: auto;
+}
+.modal-card.modal-wide { max-width: 680px; }
+
+.bitem-layout {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.bitem-preview img {
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0b0e14;
+  display: block;
+}
+.bitem-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.binder-slot-img-wrap { cursor: pointer; }
+.binder-slot-meta h4 { cursor: pointer; }
+.binder-note-line {
+  font-size: 0.78rem;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0;
+}
+@media (max-width: 680px) {
+  .bitem-layout { grid-template-columns: 1fr; }
+  .bitem-preview img { max-width: 220px; margin: 0 auto; }
 }
 
 @media (max-width: 860px) {

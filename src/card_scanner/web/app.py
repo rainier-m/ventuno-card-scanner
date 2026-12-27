@@ -37,6 +37,14 @@ def create_app(
                 engine.stop()
 
     app = FastAPI(title="Ventuno Q Card Scanner", version="0.1.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def no_cache_ui_assets(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
     app.include_router(build_router(engine, config, ws_hub))
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

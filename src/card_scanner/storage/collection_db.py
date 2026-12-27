@@ -590,6 +590,98 @@ class CollectionDB:
                 cur = self._conn.execute("DELETE FROM binders WHERE id = ?", (binder_id,))
                 return cur.rowcount > 0
 
+    def update_binder(
+        self,
+        binder_id: int,
+        name: str | None = None,
+        kind: BinderKind | None = None,
+        game_id: str | None = None,
+        description: str | None = None,
+    ) -> BinderRecord | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM binders WHERE id = ?", (binder_id,)).fetchone()
+            if not row:
+                return None
+            new_name = (name.strip() or row["name"]) if name is not None else row["name"]
+            new_kind = kind if kind is not None else row["kind"]
+            new_game = game_id if game_id is not None else row["game_id"]
+            new_desc = description.strip() if description is not None else row["description"]
+            self._conn.execute(
+                """
+                UPDATE binders
+                SET name = ?, kind = ?, game_id = ?, description = ?
+                WHERE id = ?
+                """,
+                (new_name, new_kind, new_game, new_desc, binder_id),
+            )
+            self._conn.commit()
+            return self.get_binder(binder_id)
+
+    def get_binder_item(self, item_id: int) -> BinderItemRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM binder_items WHERE id = ?", (item_id,)
+            ).fetchone()
+            return self._row_to_binder_item(row) if row else None
+
+    def move_binder_item(self, item_id: int, target_binder_id: int) -> BinderItemRecord | None:
+        """Move a binder item into another binder, merging quantity if printing+finish already exists."""
+        now = utc_now_iso()
+        with self._lock:
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT * FROM binder_items WHERE id = ?", (item_id,)
+                ).fetchone()
+                if not row:
+                    return None
+                if not self._conn.execute(
+                    "SELECT 1 FROM binders WHERE id = ?", (target_binder_id,)
+                ).fetchone():
+                    raise KeyError(f"Target binder {target_binder_id} not found")
+                if int(row["binder_id"]) == int(target_binder_id):
+                    return self._row_to_binder_item(row)
+
+                existing = self._conn.execute(
+                    """
+                    SELECT * FROM binder_items
+                    WHERE binder_id = ? AND game_id = ? AND printing_id = ? AND finish = ?
+                    """,
+                    (target_binder_id, row["game_id"], row["printing_id"], row["finish"]),
+                ).fetchone()
+                if existing:
+                    self._conn.execute(
+                        """
+                        UPDATE binder_items
+                        SET quantity = quantity + ?,
+                            image_path = COALESCE(?, image_path),
+                            notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            int(row["quantity"]),
+                            row["image_path"],
+                            row["notes"],
+                            row["notes"],
+                            now,
+                            existing["id"],
+                        ),
+                    )
+                    self._conn.execute("DELETE FROM binder_items WHERE id = ?", (item_id,))
+                    merged = self._conn.execute(
+                        "SELECT * FROM binder_items WHERE id = ?", (existing["id"],)
+                    ).fetchone()
+                    return self._row_to_binder_item(merged)
+
+                self._conn.execute(
+                    "UPDATE binder_items SET binder_id = ?, updated_at = ? WHERE id = ?",
+                    (target_binder_id, now, item_id),
+                )
+                moved = self._conn.execute(
+                    "SELECT * FROM binder_items WHERE id = ?", (item_id,)
+                ).fetchone()
+                return self._row_to_binder_item(moved)
+
     def add_card_to_binder(
         self,
         binder_id: int,

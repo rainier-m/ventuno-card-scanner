@@ -466,3 +466,87 @@ def test_detect_and_deskew_locks_tightly_when_card_touches_top_edge_near_mat_sti
     # Must stay tightly locked on the card (0.50..0.60 area) — NOT swallow the playmat/wood desk!
     assert 0.50 <= detected.area_ratio <= 0.60
     assert 0.65 <= detected.aspect_ratio <= 0.74
+
+
+def test_binder_edit_metadata_card_notes_move_merge_and_no_cache_headers(tmp_path: Path):
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-254",
+                name="Way of the Pyromancer",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="254",
+                price_usd=0.26,
+            )
+        ]
+    )
+    collection_db = CollectionDB(cfg.collection_db_path)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[_make_card_frame()]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry([MagicAdapter()]),
+        VisionPipeline(ocr_backend=_StubOcr([])),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False)),
+    )
+    client = TestClient(create_app(engine, cfg, start_engine=False))
+
+    # No-cache headers prevent stale portal UI after updates
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "no-cache" in root_resp.headers.get("cache-control", "")
+
+    b1 = client.get("/api/binders").json()["binders"][0]
+    b2 = client.post("/api/binders", json={"name": "Trade Binder", "kind": "trade"}).json()
+
+    # Edit binder metadata
+    patched_b1 = client.patch(
+        f"/api/binders/{b1['id']}",
+        json={
+            "name": "Reality Fracture Master",
+            "kind": "collection",
+            "game_id": "mtg",
+            "description": "Complete set binder",
+        },
+    ).json()
+    assert patched_b1["name"] == "Reality Fracture Master"
+    assert patched_b1["kind"] == "collection"
+    assert patched_b1["description"] == "Complete set binder"
+
+    # Add card to b1 and edit qty + finish + notes
+    added1 = client.post(
+        f"/api/binders/{b1['id']}/items/from-card",
+        json={"game_id": "mtg", "printing_id": "fra-254", "quantity": 1, "finish": "nonfoil"},
+    ).json()["item"]
+    edited = client.patch(
+        f"/api/binders/items/{added1['id']}",
+        json={"quantity": 2, "finish": "foil", "notes": "NM pack fresh"},
+    ).json()
+    assert edited["quantity"] == 2
+    assert edited["finish"] == "foil"
+    assert edited["notes"] == "NM pack fresh"
+
+    # Add 1 foil copy to b2, then move b1's 2 foil copies into b2 -> merges cleanly to qty=3!
+    client.post(
+        f"/api/binders/{b2['id']}/items/from-card",
+        json={"game_id": "mtg", "printing_id": "fra-254", "quantity": 1, "finish": "foil"},
+    )
+    moved = client.post(
+        f"/api/binders/items/{edited['id']}/move",
+        json={"target_binder_id": b2["id"]},
+    ).json()
+    assert moved["binder_id"] == b2["id"]
+    assert moved["quantity"] == 3
+    assert moved["notes"] == "NM pack fresh"
+    assert client.get(f"/api/binders/{b1['id']}/items").json()["items"] == []
+
+    # Verify UI modals exist
+    html = Path("src/card_scanner/web/static/index.html").read_text(encoding="utf-8")
+    assert 'id="edit-binder-modal"' in html
+    assert 'id="binder-item-modal"' in html
+    assert 'id="last-view-binder-btn"' in html
