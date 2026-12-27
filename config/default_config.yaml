@@ -1,5 +1,7 @@
 host: "0.0.0.0"
 port: 8000
+proxy_headers: true
+forwarded_allow_ips: "127.0.0.1,::1"
 data_dir: "data"
 active_game: "mtg"
 auto_scan: true

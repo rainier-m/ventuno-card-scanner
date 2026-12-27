@@ -39,6 +39,8 @@ class MatchingConfig(BaseModel):
 class AppConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = Field(default=8000, ge=1, le=65535)
+    proxy_headers: bool = True
+    forwarded_allow_ips: str = "127.0.0.1,::1"
     data_dir: Path = Path("data")
     active_game: str = "mtg"
     auto_scan: bool = True

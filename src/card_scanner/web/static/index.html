@@ -206,6 +206,17 @@
           </form>
           <p id="sync-status" class="subtle"></p>
         </div>
+
+        <div class="card-panel">
+          <div class="panel-header">
+            <h2>Tailscale Remote Access (HTTPS)</h2>
+            <span class="pill" id="ts-badge">Checking...</span>
+          </div>
+          <p id="ts-url-box" class="subtle">Run <code>./scripts/setup_tailscale.sh</code> on your Ventuno Q to publish this portal privately over Tailscale HTTPS (tailnet-only, Funnel OFF).</p>
+          <div class="action-row">
+            <button id="ts-copy-btn" class="btn btn-sm hidden">Copy Tailscale URL</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>

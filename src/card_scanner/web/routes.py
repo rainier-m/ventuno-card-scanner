@@ -14,6 +14,7 @@ from card_scanner.calibration.benchmark import run_benchmark, save_calibration_s
 from card_scanner.config import AppConfig
 from card_scanner.engine import ScannerEngine
 from card_scanner.models import FinishType
+from card_scanner.network.tailscale import get_tailscale_status
 from card_scanner.storage.exporters import (
     export_archidekt_csv,
     export_generic_csv,
@@ -76,6 +77,7 @@ def build_router(
     @router.get("/api/status")
     def get_status() -> dict:
         summary = engine.collection_db.collection_summary(engine.active_session_id)
+        ts = get_tailscale_status()
         return {
             "active_game": engine.active_game,
             "auto_scan": engine.auto_scan,
@@ -89,6 +91,7 @@ def build_router(
             "metrics": engine.get_metrics(),
             "summary": summary,
             "pokewallet_configured": config.pokewallet_api_key is not None,
+            "tailscale": ts.model_dump(),
         }
 
     @router.post("/api/settings")
@@ -352,7 +355,13 @@ def build_router(
                 await asyncio.sleep(0.1)
 
         return StreamingResponse(
-            _gen(), media_type="multipart/x-mixed-replace; boundary=frame"
+            _gen(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     @router.websocket("/ws/events")

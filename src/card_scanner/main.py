@@ -12,6 +12,7 @@ from card_scanner.config import AppConfig
 from card_scanner.engine import ScannerEngine
 from card_scanner.matching.matcher import CardMatcher
 from card_scanner.matching.thumb_cache import ThumbnailCache
+from card_scanner.network.tailscale import get_tailscale_status
 from card_scanner.storage.catalog_db import CatalogDB
 from card_scanner.storage.collection_db import CollectionDB
 from card_scanner.vision.pipeline import VisionPipeline
@@ -74,7 +75,9 @@ def cmd_benchmark(args: argparse.Namespace, cfg: AppConfig) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, cfg: AppConfig) -> int:
-    if args.host:
+    if getattr(args, "tailscale_only", False):
+        cfg.host = "127.0.0.1"
+    elif args.host:
         cfg.host = args.host
     if args.port:
         cfg.port = args.port
@@ -124,8 +127,18 @@ def cmd_serve(args: argparse.Namespace, cfg: AppConfig) -> int:
 
     from card_scanner.web.app import create_app
 
+    ts = get_tailscale_status(use_cache=False)
+    if ts.connected and ts.https_url:
+        print(f"Tailscale HTTPS portal ready: {ts.https_url} (proxy -> http://127.0.0.1:{cfg.port})")
+
     app = create_app(engine, cfg)
-    uvicorn.run(app, host=cfg.host, port=cfg.port)
+    uvicorn.run(
+        app,
+        host=cfg.host,
+        port=cfg.port,
+        proxy_headers=cfg.proxy_headers,
+        forwarded_allow_ips=cfg.forwarded_allow_ips,
+    )
     return 0
 
 
@@ -155,6 +168,11 @@ def cli(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="Run the scanner engine and local web portal")
     p_serve.add_argument("--host", type=str, default=None)
     p_serve.add_argument("--port", type=int, default=None)
+    p_serve.add_argument(
+        "--tailscale-only",
+        action="store_true",
+        help="Bind only to 127.0.0.1 so the portal is served privately over Tailscale HTTPS",
+    )
     p_serve.add_argument("--device", type=str, default=None, help="Camera index or /dev/videoX")
     p_serve.add_argument("--replay-dir", type=str, default=None, help="Replay images from directory instead of webcam")
 

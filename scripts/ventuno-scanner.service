@@ -1,12 +1,15 @@
 [Unit]
 Description=Ventuno Q Multi-TCG Card Scanner Web Portal
-After=network-online.target
+After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
 Type=simple
+User=ubuntu
 WorkingDirectory=/home/ubuntu/ventuno-card-scanner
-ExecStart=/home/ubuntu/ventuno-card-scanner/.venv/bin/card-scanner serve --host 0.0.0.0 --port 8000
+# Use --tailscale-only (127.0.0.1) for tailnet-only access via `tailscale serve`,
+# or `--host 0.0.0.0` to allow both direct LAN and Tailscale access.
+ExecStart=/home/ubuntu/ventuno-card-scanner/.venv/bin/card-scanner serve --tailscale-only --port 8000
 Restart=on-failure
 RestartSec=3
 

@@ -113,6 +113,22 @@
       span.textContent = `${g.toUpperCase()}: ${c.toLocaleString()} cards`;
       countsEl.appendChild(span);
     });
+
+    const ts = data.tailscale || {};
+    const tsBadge = $("ts-badge");
+    const tsBox = $("ts-url-box");
+    const tsCopy = $("ts-copy-btn");
+    if (ts.connected && ts.https_url) {
+      tsBadge.textContent = "Tailnet Connected";
+      tsBadge.className = "pill ok";
+      tsBox.textContent = `${ts.https_url} (${ts.tailscale_ip || "tailnet"})`;
+      tsCopy.dataset.url = ts.https_url;
+      tsCopy.classList.remove("hidden");
+    } else {
+      tsBadge.textContent = ts.installed ? "Not Connected" : "Not Installed";
+      tsBadge.className = "pill";
+      tsCopy.classList.add("hidden");
+    }
   }
 
   async function loadSessions() {
@@ -359,6 +375,17 @@
   $("save-profile-btn").addEventListener("click", async () => {
     const res = await api("/api/camera/profile/save", { method: "POST" });
     showToast(`Saved camera profile to ${res.path}`);
+  });
+
+  $("ts-copy-btn").addEventListener("click", async () => {
+    const url = $("ts-copy-btn").dataset.url;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Copied Tailscale HTTPS URL");
+    } catch (_) {
+      showToast(url);
+    }
   });
 
   $("cal-sample-form").addEventListener("submit", async (e) => {
