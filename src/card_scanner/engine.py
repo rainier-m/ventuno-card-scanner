@@ -221,14 +221,6 @@ class ScannerEngine:
                 with self._lock:
                     self._latest_frame = frame
                     self._latest_detected = detected
-                    self._latest_metrics = {
-                        "has_card": detected is not None,
-                        "sharpness": round(detected.sharpness, 1) if detected else 0.0,
-                        "glare_pct": round(detected.glare_pct, 1) if detected else 0.0,
-                        "camera_restarts": self._camera_restarts,
-                        "loop_alive": True,
-                        "last_error": self._last_error,
-                    }
                     if self.auto_scan:
                         ts_ms = time.monotonic() * 1000.0
                         should_scan = self.trigger.update(
@@ -236,7 +228,19 @@ class ScannerEngine:
                             has_card=(detected is not None),
                             timestamp_ms=ts_ms,
                             card_crop=(detected.warped_bgr if detected is not None else None),
+                            card_contour=(detected.contour if detected is not None else None),
                         )
+                    self._latest_metrics = {
+                        "has_card": detected is not None,
+                        "sharpness": round(detected.sharpness, 1) if detected else 0.0,
+                        "glare_pct": round(detected.glare_pct, 1) if detected else 0.0,
+                        "trigger_state": self.trigger.state,
+                        "scene_diff": self.trigger.last_scene_diff,
+                        "scene_hash_dist": self.trigger.last_scene_hash_dist,
+                        "camera_restarts": self._camera_restarts,
+                        "loop_alive": True,
+                        "last_error": self._last_error,
+                    }
 
                 if should_scan:
                     burst = [frame]
@@ -606,7 +610,9 @@ class ScannerEngine:
             with self._lock:
                 det = detect_and_deskew(frames[-1])
                 self.trigger.mark_scanned(
-                    frames[-1], card_crop=(det.warped_bgr if det is not None else None)
+                    frames[-1],
+                    card_crop=(det.warped_bgr if det is not None else None),
+                    card_contour=(det.contour if det is not None else None),
                 )
         return result
 

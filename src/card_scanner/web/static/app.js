@@ -137,8 +137,19 @@
     }
 
     const m = data.metrics || {};
-    $("metric-card").textContent = m.has_card ? "Card Detected" : "No Card";
-    $("metric-card").className = "pill " + (m.has_card ? "ok" : "");
+    if (m.trigger_state === "locked") {
+      $("metric-card").textContent = "Card Locked (Swap Next)";
+      $("metric-card").className = "pill ok";
+    } else if (m.has_card && m.trigger_state === "settling") {
+      $("metric-card").textContent = "New Card — Settling...";
+      $("metric-card").className = "pill warn";
+    } else if (m.has_card) {
+      $("metric-card").textContent = "Card Detected";
+      $("metric-card").className = "pill ok";
+    } else {
+      $("metric-card").textContent = "Ready for Card";
+      $("metric-card").className = "pill";
+    }
     $("metric-sharp").textContent = `Sharpness: ${m.sharpness ?? 0}`;
     $("metric-glare").textContent = `Glare: ${m.glare_pct ?? 0}%`;
     $("metric-glare").className = "pill " + ((m.glare_pct || 0) > 15 ? "warn" : "");

@@ -169,3 +169,57 @@ def test_matcher_picks_thalia_the_survivor_over_survivor_token_even_with_ocr_typ
     assert res.matched_card is not None
     assert res.matched_card.printing_id == "fra-205"
     assert res.matched_card.name == "Thalia, the Survivor"
+
+
+def test_motion_settle_blocks_single_frame_bad_contour_glitch_on_static_card():
+    trigger = MotionSettleTrigger(settle_ms=400, empty_reset_ms=600)
+    crop = _make_card_crop(1)
+    bogus_crop = _make_card_crop(2)
+    frame = _place_on_desk(crop)
+    contour = np.array([[490, 150], [790, 150], [790, 570], [490, 570]], dtype=np.int32)
+
+    assert trigger.update(frame, has_card=True, timestamp_ms=0.0, card_crop=crop, card_contour=contour) is False
+    assert trigger.update(frame, has_card=True, timestamp_ms=450.0, card_crop=crop, card_contour=contour) is True
+    assert trigger.state == "locked"
+
+    # Bad contour returns a totally different warped crop for 1+ frames while physical card NEVER moved
+    assert trigger.update(frame, has_card=True, timestamp_ms=700.0, card_crop=bogus_crop, card_contour=contour) is False
+    assert trigger.update(frame, has_card=True, timestamp_ms=1300.0, card_crop=bogus_crop, card_contour=contour) is False
+
+    # Contour snaps back to the real card -> MUST stay locked and NEVER re-scan!
+    for t in range(1400, 3200, 200):
+        assert trigger.update(frame, has_card=True, timestamp_ms=float(t), card_crop=crop, card_contour=contour) is False
+    assert trigger.state == "locked"
+
+
+def test_motion_settle_blocks_contour_dropout_with_lighting_shift_and_side_motion():
+    trigger = MotionSettleTrigger(settle_ms=400, empty_reset_ms=600)
+    crop = _make_card_crop(1)
+    frame = _place_on_desk(crop)
+    contour = np.array([[490, 150], [790, 150], [790, 570], [490, 570]], dtype=np.int32)
+
+    assert trigger.update(frame, has_card=True, timestamp_ms=0.0, card_crop=crop, card_contour=contour) is False
+    assert trigger.update(frame, has_card=True, timestamp_ms=450.0, card_crop=crop, card_contour=contour) is True
+
+    # Simulate +18 global brightness shift (60Hz lamp / auto-exposure) PLUS movement in top-left corner
+    # while Canny contour drops out for 2.5 seconds -> card inside bbox has NOT moved!
+    shifted = np.clip(frame.astype(np.int16) + 18, 0, 255).astype(np.uint8)
+    shifted[10:250, 10:350] = 220  # hand / pile moved next to card outside card bbox
+    for t in range(600, 3200, 200):
+        assert trigger.update(shifted, has_card=False, timestamp_ms=float(t)) is False
+
+    # Contour returns on the shifted static card -> MUST NOT RE-SCAN!
+    shifted_crop = np.clip(crop.astype(np.int16) + 18, 0, 255).astype(np.uint8)
+    for t in range(3300, 4800, 200):
+        assert trigger.update(shifted, has_card=True, timestamp_ms=float(t), card_crop=shifted_crop, card_contour=contour) is False
+
+    # Physically remove card from mat (dark empty desk inside card bbox) for >= 600ms -> unlocks cleanly!
+    empty_desk = np.full((720, 1280, 3), 24, dtype=np.uint8)
+    assert trigger.update(empty_desk, has_card=False, timestamp_ms=5000.0) is False
+    assert trigger.update(empty_desk, has_card=False, timestamp_ms=5700.0) is False
+    assert trigger.state == "ready"
+
+    # Second physical copy placed down -> scans once!
+    assert trigger.update(frame, has_card=True, timestamp_ms=5900.0, card_crop=crop, card_contour=contour) is False
+    assert trigger.update(frame, has_card=True, timestamp_ms=6350.0, card_crop=crop, card_contour=contour) is True
+    assert trigger.state == "locked"
