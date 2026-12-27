@@ -55,7 +55,8 @@ class CardMatcher:
             for c in self.catalog_db.search_by_name(game_id, extraction.title_text, limit=40):
                 by_id[c.printing_id] = c
 
-        if len(by_id) < 5:
+        # Only scan raw_lines when title_text itself yielded no catalog hits (avoids type-line noise like "Enchantment")
+        if not by_id:
             for line in extraction.raw_lines[:5]:
                 if len(line.strip()) >= 3:
                     for c in self.catalog_db.search_by_name(game_id, line, limit=15):
@@ -92,14 +93,18 @@ class CardMatcher:
         scored: list[CandidateMatch] = []
         for card in raw_cards:
             n_score = _name_similarity(extraction.title_text, card.name)
-            # Also check raw lines if title OCR picked a subline
-            for line in extraction.raw_lines[:4]:
-                n_score = max(n_score, _name_similarity(line, card.name))
+            # Only fall back to raw_lines when title_text wasn't extracted
+            if not extraction.title_text.strip():
+                for line in extraction.raw_lines[:4]:
+                    n_score = max(n_score, _name_similarity(line, card.name))
 
             set_match = bool(ext_set and card.set_code.lower() == ext_set)
             col_match = bool(ext_col and normalize_collector(card.collector_number) == ext_col)
             if set_match and col_match:
                 c_bonus = 0.15
+            elif col_match and n_score >= 0.95:
+                # Exact collector number (e.g. "87" vs promo "87p") cleanly breaks ties on identical art
+                c_bonus = 0.06
             elif set_match or col_match:
                 c_bonus = 0.04
             else:

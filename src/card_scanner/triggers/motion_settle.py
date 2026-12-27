@@ -32,6 +32,7 @@ class MotionSettleTrigger(TriggerSource):
 
         self._prev_thumb: np.ndarray | None = None
         self._last_scanned_thumb: np.ndarray | None = None
+        self._last_scanned_frame_thumb: np.ndarray | None = None
         self._last_scanned_hash: np.ndarray | None = None
         self._last_scanned_chroma: np.ndarray | None = None
         self._stable_since_ms: float | None = None
@@ -85,6 +86,7 @@ class MotionSettleTrigger(TriggerSource):
     def reset(self) -> None:
         self._prev_thumb = None
         self._last_scanned_thumb = None
+        self._last_scanned_frame_thumb = None
         self._last_scanned_hash = None
         self._last_scanned_chroma = None
         self._stable_since_ms = None
@@ -99,6 +101,7 @@ class MotionSettleTrigger(TriggerSource):
         thumb = self._to_thumb(source)
         self._locked_after_scan = True
         self._last_scanned_thumb = thumb.copy()
+        self._last_scanned_frame_thumb = self._to_thumb(frame_bgr, size=(160, 90))
         self._last_scanned_hash = self._dhash_bits(source)
         self._last_scanned_chroma = self._chroma_thumb(source)
         self._prev_thumb = thumb
@@ -117,12 +120,22 @@ class MotionSettleTrigger(TriggerSource):
 
         if not has_card:
             self._stable_since_ms = None
+            if self._locked_after_scan and self._last_scanned_frame_thumb is not None:
+                # Only treat the mat as genuinely empty if the camera frame pixels actually changed
+                # (prevents Canny contour dropouts on an unmoved card from ever unlocking the trigger!)
+                cur_full_thumb = self._to_thumb(frame_bgr, size=(160, 90))
+                if self._mean_diff(cur_full_thumb, self._last_scanned_frame_thumb) < 4.0:
+                    self._empty_since_ms = None
+                    self._prev_thumb = thumb
+                    return False
+
             if self._empty_since_ms is None:
                 self._empty_since_ms = timestamp_ms
             elif (timestamp_ms - self._empty_since_ms) >= self.empty_reset_ms:
-                # Sustained empty mat -> safe to unlock for the next physical card
+                # Sustained genuinely empty mat -> safe to unlock for the next physical card
                 self._locked_after_scan = False
                 self._last_scanned_thumb = None
+                self._last_scanned_frame_thumb = None
                 self._last_scanned_hash = None
                 self._last_scanned_chroma = None
             self._prev_thumb = thumb

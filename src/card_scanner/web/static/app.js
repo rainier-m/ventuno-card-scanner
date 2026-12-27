@@ -2,8 +2,12 @@
   const state = {
     activeGame: "mtg",
     activeSessionId: 1,
+    activeTab: "scan",
     lastScan: null,
     lastDiagnostics: null,
+    lastDiagKey: null,
+    lastReviewCount: -1,
+    lastCollectionCount: -1,
     chimeEnabled: true,
   };
 
@@ -57,6 +61,7 @@
       document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
+      state.activeTab = btn.dataset.tab;
       $("tab-" + btn.dataset.tab).classList.add("active");
       if (btn.dataset.tab === "review") loadReview();
       if (btn.dataset.tab === "collection") loadCollection();
@@ -113,9 +118,23 @@
     $("auto-scan-toggle").checked = data.auto_scan;
     $("roi-toggle").checked = data.show_roi_overlay;
 
+    const prevReview = state.lastReviewCount;
+    const prevCol = state.lastCollectionCount;
+    state.lastReviewCount = data.summary.pending_review;
+    state.lastCollectionCount = data.summary.total_cards;
+
     $("review-badge").textContent = data.summary.pending_review;
     $("collection-badge").textContent = data.summary.total_cards;
     $("session-value").textContent = `$${Number(data.summary.estimated_value_usd).toFixed(2)}`;
+
+    // Keep Review / Collection tabs & Last Scanned Card live even if WebSocket reconnected
+    if (prevReview !== -1 && data.summary.pending_review !== prevReview && state.activeTab === "review") {
+      loadReview();
+    }
+    if (prevCol !== -1 && data.summary.total_cards !== prevCol) {
+      if (state.activeTab === "collection") loadCollection();
+      hydrateLatestScan();
+    }
 
     const m = data.metrics || {};
     $("metric-card").textContent = m.has_card ? "Card Detected" : "No Card";
@@ -161,9 +180,22 @@
       tsCopy.classList.add("hidden");
     }
 
-    if (data.last_diagnostics && !state.lastDiagnostics) {
-      renderDiagnostics(data.last_diagnostics);
+    if (data.last_diagnostics) {
+      const diagKey = `${data.last_diagnostics.crop_url || ""}|${data.last_diagnostics.decision}|${data.last_diagnostics.confidence}`;
+      if (diagKey !== state.lastDiagKey) {
+        state.lastDiagKey = diagKey;
+        renderDiagnostics(data.last_diagnostics);
+      }
     }
+  }
+
+  async function hydrateLatestScan() {
+    try {
+      const data = await api("/api/collection?limit=1");
+      if (data.items && data.items.length && (!state.lastScan || state.lastScan.id !== data.items[0].id)) {
+        renderLastScan(data.items[0]);
+      }
+    } catch (_) {}
   }
 
   async function loadSessions() {
@@ -541,11 +573,13 @@
         renderLastScan(msg.scan);
         prependRecent(`${msg.scan.name} (${(msg.scan.set_code || "").toUpperCase()})`, `${Math.round((msg.scan.confidence || 0) * 100)}%`, true);
         playChime(true);
+        if (state.activeTab === "collection") loadCollection();
         refreshStatus();
       } else if (msg.type === "scan_review" && msg.review) {
         prependRecent(`Review: ${msg.review.raw_ocr_text || msg.review.reason}`, "REVIEW", false);
         playChime(false);
         showToast("Flagged scan added to Review Queue");
+        if (state.activeTab === "review") loadReview();
         refreshStatus();
       }
     };
@@ -562,6 +596,7 @@
   (async function init() {
     await loadSessions();
     await refreshStatus();
+    await hydrateLatestScan();
     connectWs();
     setInterval(refreshStatus, 2500);
   })();
