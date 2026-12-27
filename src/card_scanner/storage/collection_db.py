@@ -180,6 +180,11 @@ class CollectionDB:
             rows = self._conn.execute(sql, params).fetchall()
             return [self._row_to_scan(r) for r in rows]
 
+    def get_scan(self, scan_id: int) -> ScanRecord | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM scanned_cards WHERE id = ?", (scan_id,)).fetchone()
+            return self._row_to_scan(row) if row else None
+
     def update_scan(
         self,
         scan_id: int,
@@ -249,6 +254,11 @@ class CollectionDB:
             )
             self._conn.commit()
             return item.model_copy(update={"id": cur.lastrowid})
+
+    def get_review_item(self, review_id: int) -> ReviewItem | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM review_queue WHERE id = ?", (review_id,)).fetchone()
+            return self._row_to_review(row) if row else None
 
     def list_review_items(self, status: str = "pending") -> list[ReviewItem]:
         with self._lock:

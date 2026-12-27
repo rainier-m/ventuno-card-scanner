@@ -153,6 +153,26 @@
       countsEl.appendChild(span);
     });
 
+    const calCountsEl = $("cal-counts");
+    if (calCountsEl) {
+      calCountsEl.innerHTML = "";
+      const calCounts = data.calibration_counts || {};
+      const entries = Object.entries(calCounts);
+      if (!entries.length) {
+        const span = document.createElement("span");
+        span.className = "pill";
+        span.textContent = "0 lossless training samples yet";
+        calCountsEl.appendChild(span);
+      } else {
+        entries.forEach(([g, c]) => {
+          const span = document.createElement("span");
+          span.className = "pill ok";
+          span.textContent = `${g.toUpperCase()}: ${c} lossless sample${c === 1 ? "" : "s"}`;
+          calCountsEl.appendChild(span);
+        });
+      }
+    }
+
     const activeCount = data.active_game === "auto"
       ? (counts.mtg || 0) + (counts.cyberpunk || 0)
       : (counts[data.active_game] || 0);
@@ -277,12 +297,16 @@
   }
 
   async function resolveReview(reviewId, gameId, printingId) {
-    await api(`/api/review/${reviewId}/resolve`, {
+    const res = await api(`/api/review/${reviewId}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ game_id: gameId, printing_id: printingId, finish: "nonfoil" }),
     });
-    showToast("Card confirmed into collection");
+    showToast(
+      res.training_sample_saved
+        ? "Card confirmed & lossless training sample saved!"
+        : "Card confirmed into collection"
+    );
     loadReview();
     refreshStatus();
   }
@@ -317,6 +341,18 @@
     });
   }
 
+  function formatControlValue(ctrl, val) {
+    const n = Number(val);
+    if (ctrl.name === "exposure_auto" && ctrl.kind === "menu") {
+      if (n === 1) return "1 (Manual)";
+      if (n === 3) return "3 (Auto)";
+    }
+    if (ctrl.name === "focus_auto" || ctrl.name === "white_balance_auto") {
+      return n === 0 ? "0 (Manual)" : "1 (Auto)";
+    }
+    return String(n);
+  }
+
   async function loadCameraControls() {
     const data = await api("/api/camera/controls");
     const box = $("camera-controls-list");
@@ -331,13 +367,13 @@
       row.innerHTML = `
         <div class="ctrl-row-top">
           <label>${escapeHtml(c.name)}</label>
-          <span class="val-label">${escapeHtml(c.value)}</span>
+          <span class="val-label">${escapeHtml(formatControlValue(c, c.value))}</span>
         </div>
         <input type="range" min="${Number(c.min_value)}" max="${Number(c.max_value)}" step="${Number(c.step || 1)}" value="${Number(c.value)}" />
       `;
       const input = row.querySelector("input");
       const valLabel = row.querySelector(".val-label");
-      input.addEventListener("input", () => { valLabel.textContent = input.value; });
+      input.addEventListener("input", () => { valLabel.textContent = formatControlValue(c, input.value); });
       input.addEventListener("change", async () => {
         await api("/api/camera/controls", {
           method: "POST",
@@ -440,6 +476,17 @@
     showToast(`Finish updated to ${updated.finish}`);
   });
 
+  $("last-save-sample-btn").addEventListener("click", async () => {
+    if (!state.lastScan) return;
+    try {
+      await api(`/api/collection/${state.lastScan.id}/save-sample`, { method: "POST" });
+      showToast(`Saved lossless training bundle for ${state.lastScan.name}`);
+      refreshStatus();
+    } catch (err) {
+      showToast("Save sample failed: " + err.message);
+    }
+  });
+
   $("last-undo-btn").addEventListener("click", async () => {
     if (!state.lastScan) return;
     await api(`/api/collection/${state.lastScan.id}`, { method: "DELETE" });
@@ -475,6 +522,16 @@
     }
   });
 
+  $("lock-manual-btn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/camera/lock-manual", { method: "POST" });
+      showToast(`Locked manual focus & exposure (${res.path})`);
+      await loadCameraControls();
+    } catch (err) {
+      showToast("Lock failed: " + err.message);
+    }
+  });
+
   $("save-profile-btn").addEventListener("click", async () => {
     const res = await api("/api/camera/profile/save", { method: "POST" });
     showToast(`Saved camera profile to ${res.path}`);
@@ -493,7 +550,7 @@
 
   $("cal-sample-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await api("/api/calibrate/sample", {
+    const res = await api("/api/calibrate/sample", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -503,8 +560,9 @@
         expected_collector: $("cal-col").value.trim(),
       }),
     });
-    showToast("Calibration sample saved");
+    showToast(`Lossless training bundle saved (${res.burst_frames_used || 1}-frame burst)`);
     $("cal-sample-form").reset();
+    refreshStatus();
   });
 
   $("run-bench-btn").addEventListener("click", async () => {

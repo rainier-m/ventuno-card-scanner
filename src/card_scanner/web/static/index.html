@@ -92,6 +92,7 @@
                     <option value="etched">Etched</option>
                     <option value="promo">Promo</option>
                   </select>
+                  <button id="last-save-sample-btn" class="btn btn-sm" title="Save lossless raw + high-res crop + ROI training bundle">Save Sample</button>
                   <button id="last-undo-btn" class="btn btn-danger btn-sm">Undo</button>
                 </div>
               </div>
@@ -176,11 +177,14 @@
     <section id="tab-calibrate" class="tab-panel">
       <div class="calibrate-grid">
         <div class="card-panel">
-          <div class="panel-header">
+          <div class="panel-header wrap">
             <h2>Logitech Webcam Controls (V4L2)</h2>
-            <button id="save-profile-btn" class="btn btn-sm btn-primary">Save Profile</button>
+            <div class="export-row">
+              <button id="lock-manual-btn" class="btn btn-sm btn-primary">Lock Focus &amp; Exposure</button>
+              <button id="save-profile-btn" class="btn btn-sm">Save Profile</button>
+            </div>
           </div>
-          <p class="subtle">Lock manual focus and exposure so the C922x stops hunting and keeps collector numbers crisp.</p>
+          <p class="subtle">Tap <strong>Lock Focus &amp; Exposure</strong> once a card looks sharp to disable autofocus/autoexposure hunting and persist your settings across restarts.</p>
           <div id="camera-controls-list" class="controls-stack"></div>
         </div>
 
@@ -189,7 +193,8 @@
             <h2>Local Calibration &amp; Benchmark</h2>
             <button id="run-bench-btn" class="btn btn-sm btn-primary">Run Benchmark</button>
           </div>
-          <p class="subtle">Place 5–20 real Magic or Cyberpunk cards under the camera, tag each sample, then run the benchmark to measure and tune OCR accuracy.</p>
+          <p class="subtle">Captures lossless 1080p burst-denoised raw frames + 945×1320 card crops + ROI strips. Review Queue corrections are also saved here automatically.</p>
+          <div id="cal-counts" class="counts-row"></div>
           <form id="cal-sample-form" class="form-grid">
             <input type="text" id="cal-name" placeholder="Expected Card Name (e.g. Sol Ring)" required />
             <input type="text" id="cal-set" placeholder="Set Code (e.g. cmm / MS01-WNC)" />

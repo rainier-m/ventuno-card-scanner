@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Callable, Sequence
 
 import cv2
@@ -11,16 +12,24 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+from card_scanner.calibration.benchmark import (
+    extract_highres_training_crops,
+    save_calibration_sample,
+)
 from card_scanner.camera.base import CameraSource
 from card_scanner.catalogs.registry import CatalogRegistry
 from card_scanner.config import AppConfig
 from card_scanner.matching.matcher import CardMatcher
-from card_scanner.models import MatchResult, ReviewItem, ScanRecord
+from card_scanner.models import CardRecord, MatchResult, ReviewItem, ScanRecord
 from card_scanner.storage.catalog_db import CatalogDB
 from card_scanner.storage.collection_db import CollectionDB
 from card_scanner.triggers.base import FeederController
 from card_scanner.triggers.motion_settle import MotionSettleTrigger
-from card_scanner.vision.detector import DetectedCard, detect_and_deskew, select_sharpest_frame
+from card_scanner.vision.detector import (
+    DetectedCard,
+    detect_and_deskew,
+    select_and_denoise_burst,
+)
 from card_scanner.vision.pipeline import VisionPipeline
 
 EventCallback = Callable[[dict], None]
@@ -71,6 +80,8 @@ class ScannerEngine:
         self._latest_frame: np.ndarray | None = None
         self._latest_detected: DetectedCard | None = None
         self._last_diagnostics: dict | None = None
+        self._last_scan_id: int | None = None
+        self._last_scan_raw_frame: np.ndarray | None = None
         self._camera_restarts: int = 0
         self._last_error: str | None = None
         self._latest_metrics: dict[str, float | bool | int | str | None] = {
@@ -137,6 +148,27 @@ class ScannerEngine:
     def save_camera_profile(self, path) -> None:
         with self._camera_lock:
             self.camera.save_profile(path)
+
+    def lock_camera_manual(self, path=None) -> dict[str, bool]:
+        target = path if path is not None else self.config.camera.profile_path
+        with self._camera_lock:
+            return self.camera.lock_manual_controls(profile_path=target)
+
+    def capture_sharpest_burst(self, count: int | None = None) -> tuple[np.ndarray | None, int]:
+        n = max(1, count if count is not None else self.config.trigger.burst_frames)
+        frames: list[np.ndarray] = []
+        for _ in range(n):
+            f = self._safe_read_frame()
+            if f is not None:
+                frames.append(f)
+        if not frames:
+            latest = self.get_latest_frame()
+            if latest is not None:
+                frames.append(latest)
+        if not frames:
+            return None, 0
+        denoised, _, used = select_and_denoise_burst(frames)
+        return denoised, used
 
     def start(self) -> None:
         with self._camera_lock:
@@ -402,9 +434,160 @@ class ScannerEngine:
 
     def _save_crop(self, image_bgr: np.ndarray, prefix: str) -> str:
         self.config.scans_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}.jpg"
-        cv2.imwrite(str(self.config.scans_dir / filename), image_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        filename = f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+        cv2.imwrite(
+            str(self.config.scans_dir / filename),
+            image_bgr,
+            [int(cv2.IMWRITE_PNG_COMPRESSION), 3],
+        )
         return filename
+
+    def _raw_companion_path(self, crop_filename: str | None) -> Path | None:
+        if not crop_filename:
+            return None
+        safe_stem = Path(crop_filename).stem
+        return (self.config.scans_dir / f"{safe_stem}_raw.png").resolve()
+
+    def _save_raw_companion(self, frame_bgr: np.ndarray, crop_filename: str) -> Path | None:
+        if frame_bgr is None or frame_bgr.size == 0:
+            return None
+        self.config.scans_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = self._raw_companion_path(crop_filename)
+        if raw_path is None:
+            return None
+        cv2.imwrite(str(raw_path), frame_bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 3])
+        return raw_path
+
+    def cleanup_review_raw(self, image_path: str | None) -> None:
+        raw_path = self._raw_companion_path(image_path)
+        if raw_path is not None and raw_path.parent == self.config.scans_dir.resolve():
+            raw_path.unlink(missing_ok=True)
+
+    def save_training_sample(
+        self,
+        game_id: str,
+        frame_bgr: np.ndarray,
+        expected_name: str,
+        expected_set: str = "",
+        expected_collector: str = "",
+        *,
+        expected_printing_id: str = "",
+        finish: str = "nonfoil",
+        source: str = "manual_calibration",
+        prewarped_crop_bgr: np.ndarray | None = None,
+        extra_meta: dict | None = None,
+    ) -> Path:
+        adapter = self.registry.get(game_id) if game_id in self.registry.all_ids() else None
+        crop_bgr, roi_crops, metrics = extract_highres_training_crops(
+            frame_bgr,
+            adapter=adapter,
+            target_size=(945, 1320),
+            prewarped_crop_bgr=prewarped_crop_bgr,
+        )
+        cam_controls = {c.name: c.value for c in self.get_camera_controls()}
+        merged_meta: dict = dict(metrics)
+        if cam_controls:
+            merged_meta["camera_controls"] = cam_controls
+        if extra_meta:
+            merged_meta.update(extra_meta)
+        return save_calibration_sample(
+            self.config.calibration_dir,
+            game_id,
+            frame_bgr,
+            expected_name,
+            expected_set,
+            expected_collector,
+            expected_printing_id=expected_printing_id,
+            finish=finish,
+            source=source,
+            crop_bgr=crop_bgr,
+            roi_crops=roi_crops,
+            extra_meta=merged_meta,
+        )
+
+    def save_training_sample_for_review(
+        self,
+        review: ReviewItem,
+        chosen: CardRecord,
+        finish: str = "nonfoil",
+    ) -> Path | None:
+        if not review.image_path:
+            return None
+        scans_root = self.config.scans_dir.resolve()
+        crop_path = (scans_root / Path(review.image_path).name).resolve()
+        raw_path = self._raw_companion_path(review.image_path)
+
+        raw_img = (
+            cv2.imread(str(raw_path))
+            if raw_path is not None and raw_path.exists() and raw_path.parent == scans_root
+            else None
+        )
+        crop_img = (
+            cv2.imread(str(crop_path))
+            if crop_path.exists() and crop_path.parent == scans_root
+            else None
+        )
+        primary_frame = raw_img if raw_img is not None else crop_img
+        if primary_frame is None:
+            return None
+
+        meta_path = self.save_training_sample(
+            game_id=chosen.game_id,
+            frame_bgr=primary_frame,
+            expected_name=chosen.name,
+            expected_set=chosen.set_code,
+            expected_collector=chosen.collector_number,
+            expected_printing_id=chosen.printing_id,
+            finish=finish,
+            source="review_correction",
+            prewarped_crop_bgr=crop_img,
+            extra_meta={
+                "has_full_raw_frame": raw_img is not None,
+                "ocr_raw": review.raw_ocr_text,
+                "review_reason": review.reason,
+                "initial_confidence": review.confidence,
+            },
+        )
+        self.cleanup_review_raw(review.image_path)
+        return meta_path
+
+    def save_training_sample_for_scan(self, scan: ScanRecord) -> Path | None:
+        raw_img: np.ndarray | None = None
+        with self._lock:
+            if self._last_scan_id is not None and self._last_scan_id == scan.id and self._last_scan_raw_frame is not None:
+                raw_img = self._last_scan_raw_frame.copy()
+
+        scans_root = self.config.scans_dir.resolve()
+        crop_img: np.ndarray | None = None
+        if scan.image_path:
+            if raw_img is None:
+                raw_path = self._raw_companion_path(scan.image_path)
+                if raw_path is not None and raw_path.exists() and raw_path.parent == scans_root:
+                    raw_img = cv2.imread(str(raw_path))
+            crop_path = (scans_root / Path(scan.image_path).name).resolve()
+            if crop_path.exists() and crop_path.parent == scans_root:
+                crop_img = cv2.imread(str(crop_path))
+
+        primary_frame = raw_img if raw_img is not None else crop_img
+        if primary_frame is None:
+            return None
+
+        return self.save_training_sample(
+            game_id=scan.game_id,
+            frame_bgr=primary_frame,
+            expected_name=scan.name,
+            expected_set=scan.set_code,
+            expected_collector=scan.collector_number,
+            expected_printing_id=scan.printing_id,
+            finish=scan.finish,
+            source="scan_export",
+            prewarped_crop_bgr=crop_img,
+            extra_meta={
+                "has_full_raw_frame": raw_img is not None,
+                "scan_id": scan.id,
+                "scan_confidence": scan.confidence,
+            },
+        )
 
     def trigger_manual_scan(self, game_id: str | None = None) -> dict:
         frames: list[np.ndarray] = []
@@ -435,7 +618,8 @@ class ScannerEngine:
         with self._lock:
             gid = game_id or self.active_game
             session_id = self.active_session_id
-        sharpest, _ = select_sharpest_frame(frames)
+        sharpest, _, burst_used = select_and_denoise_burst(frames)
+        best_raw_frame = sharpest
         detected, match_res, was_rotated = self._recognize_frame(sharpest, gid)
 
         # Single fast micro-retry if blurry or low confidence — skip when frame is already sharp & only ambiguous
@@ -459,9 +643,12 @@ class ScannerEngine:
                     or retry_res.confidence > match_res.confidence
                 ):
                     detected, match_res, was_rotated = retry_det, retry_res, retry_rot
+                    best_raw_frame = retry_frame
+                    burst_used = 1
 
         if detected is None or match_res is None:
             diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=None)
+            diag["burst_frames_used"] = burst_used
             with self._lock:
                 self._last_diagnostics = diag
             return {"decision": "no_card", "reason": "no_card_detected", "diagnostics": diag}
@@ -470,6 +657,7 @@ class ScannerEngine:
             card = match_res.matched_card
             crop_name = self._save_crop(detected.warped_bgr, "scan")
             diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=crop_name)
+            diag["burst_frames_used"] = burst_used
             with self._lock:
                 self._last_diagnostics = diag
             scan = self.collection_db.add_scan(
@@ -488,6 +676,9 @@ class ScannerEngine:
                     image_path=crop_name,
                 )
             )
+            with self._lock:
+                self._last_scan_id = scan.id
+                self._last_scan_raw_frame = best_raw_frame.copy()
             if self.feeder is not None:
                 self.feeder.acknowledge_scan("auto_accept")
             payload = {
@@ -499,9 +690,11 @@ class ScannerEngine:
             self._emit(payload)
             return payload
 
-        # Low confidence / ambiguous -> Review Queue
+        # Low confidence / ambiguous -> Review Queue (save lossless raw 1080p companion too!)
         crop_name = self._save_crop(detected.warped_bgr, "review")
+        self._save_raw_companion(best_raw_frame, crop_name)
         diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=crop_name)
+        diag["burst_frames_used"] = burst_used
         with self._lock:
             self._last_diagnostics = diag
         stack_idx: int | None = None

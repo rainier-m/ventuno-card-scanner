@@ -10,7 +10,10 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, W
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from card_scanner.calibration.benchmark import run_benchmark, save_calibration_sample
+from card_scanner.calibration.benchmark import (
+    list_calibration_counts,
+    run_benchmark,
+)
 from card_scanner.config import AppConfig
 from card_scanner.engine import ScannerEngine
 from card_scanner.models import FinishType
@@ -88,6 +91,7 @@ def build_router(
                 for a in engine.registry.list_adapters()
             ],
             "catalog_counts": engine.catalog_db.count_by_game(),
+            "calibration_counts": list_calibration_counts(config.calibration_dir),
             "metrics": engine.get_metrics(),
             "summary": summary,
             "pokewallet_configured": config.pokewallet_api_key is not None,
@@ -167,6 +171,20 @@ def build_router(
             raise HTTPException(status_code=404, detail="Scan not found")
         return {"deleted": True, "id": scan_id}
 
+    @router.post("/api/collection/{scan_id}/save-sample")
+    def save_scan_as_training_sample(scan_id: int) -> dict:
+        scan = engine.collection_db.get_scan(scan_id)
+        if scan is None:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        meta_path = engine.save_training_sample_for_scan(scan)
+        if meta_path is None:
+            raise HTTPException(status_code=404, detail="No scan image available to save")
+        return {
+            "saved": True,
+            "meta_path": str(meta_path),
+            "calibration_counts": list_calibration_counts(config.calibration_dir),
+        }
+
     @router.get("/api/review")
     def list_review(status: str = "pending") -> dict:
         items = engine.collection_db.list_review_items(status=status)
@@ -177,20 +195,32 @@ def build_router(
         card = engine.catalog_db.get_card(body.game_id, body.printing_id)
         if card is None:
             raise HTTPException(status_code=404, detail="Chosen card not found in catalog")
+        review_item = engine.collection_db.get_review_item(review_id)
         try:
             scan = engine.collection_db.resolve_review_item(
                 review_id, card, finish=body.finish
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="Review item not found")
+        sample_path = (
+            engine.save_training_sample_for_review(review_item, card, finish=body.finish)
+            if review_item is not None
+            else None
+        )
         ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": scan.model_dump()})
-        return scan.model_dump()
+        result = scan.model_dump()
+        result["training_sample_saved"] = sample_path is not None
+        result["training_sample_path"] = str(sample_path) if sample_path else None
+        return result
 
     @router.post("/api/review/{review_id}/discard")
     def discard_review(review_id: int) -> dict:
+        review_item = engine.collection_db.get_review_item(review_id)
         ok = engine.collection_db.discard_review_item(review_id)
         if not ok:
             raise HTTPException(status_code=404, detail="Pending review item not found")
+        if review_item is not None:
+            engine.cleanup_review_raw(review_item.image_path)
         return {"discarded": True, "id": review_id}
 
     @router.get("/api/catalog/search")
@@ -269,24 +299,40 @@ def build_router(
         engine.save_camera_profile(config.camera.profile_path)
         return {"saved": True, "path": str(config.camera.profile_path)}
 
+    @router.post("/api/camera/lock-manual")
+    def lock_camera_manual() -> dict:
+        applied = engine.lock_camera_manual(config.camera.profile_path)
+        return {
+            "locked": True,
+            "path": str(config.camera.profile_path),
+            "applied": applied,
+            "controls": [c.model_dump() for c in engine.get_camera_controls()],
+        }
+
     @router.post("/api/calibrate/sample")
     def capture_calibration_sample(body: CalibrateSampleBody) -> dict:
         try:
             engine.registry.get(body.game_id)
         except KeyError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        frame = engine.get_latest_frame()
+        frame, burst_used = engine.capture_sharpest_burst()
         if frame is None:
             raise HTTPException(status_code=503, detail="No camera frame available")
-        meta_path = save_calibration_sample(
-            config.calibration_dir,
+        meta_path = engine.save_training_sample(
             body.game_id,
             frame,
             body.expected_name,
             body.expected_set,
             body.expected_collector,
+            source="manual_calibration",
+            extra_meta={"burst_frames_used": burst_used, "has_full_raw_frame": True},
         )
-        return {"saved": True, "meta_path": str(meta_path)}
+        return {
+            "saved": True,
+            "meta_path": str(meta_path),
+            "burst_frames_used": burst_used,
+            "calibration_counts": list_calibration_counts(config.calibration_dir),
+        }
 
     @router.post("/api/calibrate/benchmark")
     def run_calibration_benchmark(body: BenchmarkBody) -> dict:
@@ -348,7 +394,8 @@ def build_router(
         target = (config.scans_dir / safe_name).resolve()
         if not target.exists() or target.parent != config.scans_dir.resolve():
             raise HTTPException(status_code=404, detail="Scan image not found")
-        return FileResponse(str(target), media_type="image/jpeg")
+        media = "image/png" if target.suffix.lower() == ".png" else "image/jpeg"
+        return FileResponse(str(target), media_type=media)
 
     @router.get("/stream/mjpeg")
     async def mjpeg_stream(request: Request, roi: bool | None = None):

@@ -66,6 +66,7 @@ def detect_and_deskew(
     min_area_ratio: float = 0.04,
     max_area_ratio: float = 0.92,
     aspect_tolerance: float = 0.12,
+    interpolation: int = cv2.INTER_LINEAR,
 ) -> DetectedCard | None:
     if frame_bgr is None or frame_bgr.size == 0:
         return None
@@ -116,7 +117,7 @@ def detect_and_deskew(
         dtype=np.float32,
     )
     matrix = cv2.getPerspectiveTransform(quad, dst)
-    warped = cv2.warpPerspective(frame_bgr, matrix, (dst_w, dst_h))
+    warped = cv2.warpPerspective(frame_bgr, matrix, (dst_w, dst_h), flags=interpolation)
 
     return DetectedCard(
         contour=quad.astype(np.int32),
@@ -141,3 +142,54 @@ def select_sharpest_frame(
             best_score = score
             best_frame = f
     return best_frame, best_score
+
+
+def select_and_denoise_burst(
+    frames: Sequence[np.ndarray],
+    max_align_diff: float = 6.0,
+    min_relative_sharpness: float = 0.85,
+) -> tuple[np.ndarray, float, int]:
+    """Select the sharpest frame and average stationary aligned frames to cut webcam noise.
+
+    If frames differ by more than `max_align_diff` (hand or card motion), they are excluded
+    so there is zero motion ghosting.
+    """
+    if not frames:
+        raise ValueError("frames sequence must not be empty")
+    if len(frames) == 1:
+        f0 = frames[0]
+        return f0, compute_sharpness(f0), 1
+
+    scored = [(f, compute_sharpness(f)) for f in frames]
+    best_frame, best_score = max(scored, key=lambda item: item[1])
+
+    ref_gray = cv2.resize(
+        cv2.cvtColor(best_frame, cv2.COLOR_BGR2GRAY),
+        (320, 180),
+        interpolation=cv2.INTER_AREA,
+    )
+    sharp_floor = best_score * min_relative_sharpness
+
+    aligned: list[np.ndarray] = [best_frame]
+    for f, sc in scored:
+        if f is best_frame or f.shape != best_frame.shape:
+            continue
+        if sc < sharp_floor:
+            continue
+        gray = cv2.resize(
+            cv2.cvtColor(f, cv2.COLOR_BGR2GRAY),
+            (320, 180),
+            interpolation=cv2.INTER_AREA,
+        )
+        diff = float(np.mean(cv2.absdiff(ref_gray, gray)))
+        if diff <= max_align_diff:
+            aligned.append(f)
+
+    if len(aligned) == 1:
+        return best_frame, best_score, 1
+
+    acc = np.zeros(best_frame.shape, dtype=np.float32)
+    for f in aligned:
+        acc += f.astype(np.float32)
+    denoised = np.clip(np.rint(acc / float(len(aligned))), 0, 255).astype(np.uint8)
+    return denoised, compute_sharpness(denoised), len(aligned)

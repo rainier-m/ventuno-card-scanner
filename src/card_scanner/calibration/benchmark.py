@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field
 
 from card_scanner.catalogs.base import CatalogAdapter
 from card_scanner.matching.matcher import CardMatcher
+from card_scanner.models import utc_now_iso
 from card_scanner.storage.catalog_db import normalize_collector
+from card_scanner.vision.detector import compute_glare_pct, compute_sharpness, detect_and_deskew
 from card_scanner.vision.pipeline import VisionPipeline
 
 
@@ -49,6 +51,50 @@ def _slugify(text: str) -> str:
     return slug[:40] or "card"
 
 
+def extract_highres_training_crops(
+    frame_bgr: np.ndarray,
+    adapter: CatalogAdapter | None = None,
+    *,
+    target_size: tuple[int, int] = (945, 1320),
+    prewarped_crop_bgr: np.ndarray | None = None,
+) -> tuple[np.ndarray | None, dict[str, np.ndarray], dict[str, float]]:
+    """Produce a high-res lossless card crop and ROI strips for OCR/vision training."""
+    crop_bgr = prewarped_crop_bgr
+    metrics: dict[str, float] = {}
+
+    detected = detect_and_deskew(
+        frame_bgr,
+        target_size=target_size,
+        interpolation=cv2.INTER_CUBIC,
+    )
+    if detected is not None:
+        crop_bgr = detected.warped_bgr
+        metrics = {
+            "sharpness": round(detected.sharpness, 2),
+            "glare_pct": round(detected.glare_pct, 2),
+            "aspect_ratio": round(detected.aspect_ratio, 4),
+            "area_ratio": round(detected.area_ratio, 4),
+        }
+    elif crop_bgr is not None and crop_bgr.size > 0:
+        metrics = {
+            "sharpness": round(compute_sharpness(crop_bgr), 2),
+            "glare_pct": round(compute_glare_pct(crop_bgr), 2),
+        }
+
+    roi_crops: dict[str, np.ndarray] = {}
+    if crop_bgr is not None and crop_bgr.size > 0 and adapter is not None:
+        h, w = crop_bgr.shape[:2]
+        for box in adapter.roi_profile():
+            x1 = max(0, min(w - 1, int(box.x1 * w)))
+            y1 = max(0, min(h - 1, int(box.y1 * h)))
+            x2 = max(x1 + 1, min(w, int(box.x2 * w)))
+            y2 = max(y1 + 1, min(h, int(box.y2 * h)))
+            strip = crop_bgr[y1:y2, x1:x2]
+            if strip.size > 0:
+                roi_crops[box.name] = strip
+    return crop_bgr, roi_crops, metrics
+
+
 def save_calibration_sample(
     calibration_dir: Path,
     game_id: str,
@@ -56,6 +102,13 @@ def save_calibration_sample(
     expected_name: str,
     expected_set: str = "",
     expected_collector: str = "",
+    *,
+    expected_printing_id: str = "",
+    finish: str = "nonfoil",
+    source: str = "manual_calibration",
+    crop_bgr: np.ndarray | None = None,
+    roi_crops: dict[str, np.ndarray] | None = None,
+    extra_meta: dict | None = None,
 ) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", game_id):
         raise ValueError(f"Invalid game_id for calibration path: {game_id!r}")
@@ -69,17 +122,58 @@ def save_calibration_sample(
     img_path = game_dir / f"{sample_id}.png"
     meta_path = game_dir / f"{sample_id}.json"
 
-    cv2.imwrite(str(img_path), frame_bgr)
-    meta = {
+    png_params = [int(cv2.IMWRITE_PNG_COMPRESSION), 3]
+    cv2.imwrite(str(img_path), frame_bgr, png_params)
+
+    crop_file: str | None = None
+    if crop_bgr is not None and crop_bgr.size > 0:
+        crop_path = game_dir / f"{sample_id}_crop.png"
+        cv2.imwrite(str(crop_path), crop_bgr, png_params)
+        crop_file = crop_path.name
+
+    roi_files: dict[str, str] = {}
+    if roi_crops:
+        for roi_name, strip in roi_crops.items():
+            if strip is None or strip.size == 0:
+                continue
+            safe_roi = _slugify(roi_name)
+            roi_path = game_dir / f"{sample_id}_roi_{safe_roi}.png"
+            cv2.imwrite(str(roi_path), strip, png_params)
+            roi_files[roi_name] = roi_path.name
+
+    meta: dict = {
         "sample_id": sample_id,
         "game_id": game_id,
         "image_file": img_path.name,
+        "crop_file": crop_file,
+        "roi_files": roi_files,
         "expected_name": expected_name.strip(),
         "expected_set": expected_set.strip(),
         "expected_collector": expected_collector.strip(),
+        "expected_printing_id": expected_printing_id.strip(),
+        "finish": finish,
+        "source": source,
+        "frame_shape": list(frame_bgr.shape[:2]),
+        "crop_shape": list(crop_bgr.shape[:2]) if crop_bgr is not None and crop_bgr.size > 0 else None,
+        "created_at": utc_now_iso(),
     }
+    if extra_meta:
+        meta.update(extra_meta)
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return meta_path
+
+
+def list_calibration_counts(calibration_dir: Path) -> dict[str, int]:
+    base_dir = Path(calibration_dir)
+    if not base_dir.exists():
+        return {}
+    counts: dict[str, int] = {}
+    for child in sorted(base_dir.iterdir()):
+        if child.is_dir():
+            cnt = sum(1 for _ in child.glob("*.json"))
+            if cnt > 0:
+                counts[child.name] = cnt
+    return counts
 
 
 def run_benchmark(
