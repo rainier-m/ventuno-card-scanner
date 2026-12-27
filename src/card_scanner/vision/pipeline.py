@@ -70,6 +70,14 @@ class VisionPipeline:
             extraction.ocr_confidence = float(sum(confidences) / len(confidences))
         return extraction, roi_title_found
 
+    def ocr_warped_card(
+        self,
+        warped_bgr: np.ndarray,
+        adapter: CatalogAdapter,
+    ) -> OcrExtraction:
+        extraction, _ = self._run_ocr_on_card(warped_bgr, adapter, allow_full_fallback=True)
+        return extraction
+
     def analyze_frame(
         self,
         frame_bgr: np.ndarray,

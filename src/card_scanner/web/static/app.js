@@ -126,12 +126,24 @@
 
     const countsEl = $("catalog-counts");
     countsEl.innerHTML = "";
-    Object.entries(data.catalog_counts || {}).forEach(([g, c]) => {
+    const counts = data.catalog_counts || {};
+    Object.entries(counts).forEach(([g, c]) => {
       const span = document.createElement("span");
       span.className = "pill";
       span.textContent = `${g.toUpperCase()}: ${c.toLocaleString()} cards`;
       countsEl.appendChild(span);
     });
+
+    const activeCount = data.active_game === "auto"
+      ? (counts.mtg || 0) + (counts.cyberpunk || 0)
+      : (counts[data.active_game] || 0);
+    const banner = $("empty-catalog-banner");
+    if (activeCount === 0) {
+      $("empty-catalog-text").textContent = `${data.active_game.toUpperCase()} catalog has 0 cards synced — sync before scanning!`;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
 
     const ts = data.tailscale || {};
     const tsBadge = $("ts-badge");
@@ -409,6 +421,27 @@
   $("refresh-review-btn").addEventListener("click", loadReview);
   $("col-search").addEventListener("input", loadCollection);
   $("col-game-filter").addEventListener("change", loadCollection);
+
+  $("banner-sync-btn").addEventListener("click", async () => {
+    const gid = state.activeGame === "auto" ? "mtg" : state.activeGame;
+    const btn = $("banner-sync-btn");
+    btn.disabled = true;
+    btn.textContent = `Syncing ${gid.toUpperCase()}...`;
+    try {
+      const res = await api("/api/catalog/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ game_id: gid }),
+      });
+      showToast(`Synced ${res.upserted.toLocaleString()} ${gid.toUpperCase()} cards!`);
+      await refreshStatus();
+    } catch (err) {
+      showToast("Sync failed: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sync Catalog Now";
+    }
+  });
 
   $("save-profile-btn").addEventListener("click", async () => {
     const res = await api("/api/camera/profile/save", { method: "POST" });

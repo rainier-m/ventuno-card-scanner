@@ -57,7 +57,13 @@ class MagicAdapter(CatalogAdapter):
         if m_slash:
             collector_number = m_slash.group(1)
 
-        # Pattern 2: "0378 U" / "378 R" / "0378 M" / "0378 C"
+        # Pattern 2a: Modern 2024+ footer "R 0087" / "U 0254" (rarity letter before collector number)
+        if not collector_number:
+            m_rarity_first = re.search(r"\b[CURMLST]\s+(\d{1,4}[A-Za-z]?)\b", collector_block)
+            if m_rarity_first:
+                collector_number = m_rarity_first.group(1)
+
+        # Pattern 2b: Classic M15 footer "0378 U" / "378 R" / "0378 M" / "0378 C"
         if not collector_number:
             m_rarity = re.search(r"\b(\d{1,4}[A-Za-z]?)\s+[CURMLST]\b", collector_block)
             if m_rarity:

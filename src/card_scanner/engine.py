@@ -314,6 +314,27 @@ class ScannerEngine:
             if detected is None or extraction is None:
                 continue
             res = self.matcher.match(gid, extraction, detected=detected)
+
+            # If upright didn't auto-accept (e.g. upside-down card whose rules text landed in the title ROI),
+            # also test the 180-deg rotated crop through OCR + catalog matcher and pick the better match.
+            if res.decision != "auto_accept" and not was_rotated:
+                rot_bgr = cv2.rotate(detected.warped_bgr, cv2.ROTATE_180)
+                rot_det = DetectedCard(
+                    contour=detected.contour,
+                    warped_bgr=rot_bgr,
+                    aspect_ratio=detected.aspect_ratio,
+                    area_ratio=detected.area_ratio,
+                    sharpness=detected.sharpness,
+                    glare_pct=detected.glare_pct,
+                )
+                rot_ext = self.vision.ocr_warped_card(rot_bgr, adapter)
+                rot_res = self.matcher.match(gid, rot_ext, detected=rot_det)
+                if (rot_res.decision == "auto_accept", rot_res.confidence) > (
+                    res.decision == "auto_accept",
+                    res.confidence,
+                ):
+                    detected, res, was_rotated = rot_det, rot_res, True
+
             if best_result is None or (
                 (res.decision == "auto_accept", res.confidence)
                 > (best_result.decision == "auto_accept", best_result.confidence)

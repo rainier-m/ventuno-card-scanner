@@ -23,6 +23,8 @@ def _make_textured_card(variant: str = "ring", brightness_delta: int = 0) -> np.
     if variant == "ring":
         cv2.circle(card, (315, 300), 170, (40, 210, 240), 26)
         cv2.rectangle(card, (45, 540), (585, 810), (30, 45, 110), -1)
+        for y in range(560, 795, 22):
+            cv2.line(card, (70, y), (550, y), (220, 220, 220), 3)
         cv2.rectangle(card, (45, 35), (520, 100), (225, 225, 225), -1)
     else:
         # Structurally different diagonal/grid pattern
@@ -156,3 +158,70 @@ def test_engine_and_api_expose_rich_scan_diagnostics(tmp_data_dir: Path):
         r_diag = client.get("/api/diagnostics")
         assert r_diag.status_code == 200
         assert r_diag.json()["last_scan"]["ocr"]["title_text"] == "Sol Ring"
+
+
+def test_mtg_adapter_parses_modern_rarity_before_collector_number():
+    from card_scanner.catalogs.mtg import MagicAdapter
+
+    adapter = MagicAdapter()
+    ext = adapter.parse_ocr_lines(
+        lines=["Identity Echo", "Enchantment", "R 0087", "FRA • EN"],
+        roi_texts={"title": "Identity Echo", "type_line": "Enchantment", "collector": "R 0087\nFRA • EN"},
+    )
+    assert ext.title_text == "Identity Echo"
+    assert ext.collector_number == "0087"
+    assert ext.set_code == "FRA"
+
+
+class _UpsideDownRulesTextOcr:
+    """Reproduces scan38.jpg: upright title ROI reads upside-down rules text ('control have'),
+    while 180-deg rotated title ROI reads 'Way of the Pyromancer'."""
+
+    def extract_lines(self, image_bgr: np.ndarray) -> list[tuple[str, float]]:
+        # Distinguish upright vs 180-rotated using bright banner placement on _make_textured_card
+        h, w = image_bgr.shape[:2]
+        if h < 120 and w > 400:
+            if float(np.percentile(image_bgr, 80)) > 210.0:
+                return [("Way of the Pyromancer", 0.96)]
+            return [("control have", 0.82)]
+        return []
+
+
+def test_engine_flips_180_when_upright_title_roi_reads_upside_down_rules_text(tmp_data_dir: Path):
+    cfg = AppConfig(data_dir=tmp_data_dir, active_game="mtg", auto_scan=False)
+    cfg.trigger.retry_delay_ms = 0
+    cfg.trigger.burst_frames = 1
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    collection_db = CollectionDB(cfg.collection_db_path)
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-254",
+                name="Way of the Pyromancer",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="254",
+                rarity="uncommon",
+                card_type="Legendary Enchantment",
+            )
+        ]
+    )
+
+    # Rotate _make_textured_card 180 deg so bright title banner sits at the bottom (upside-down card)
+    upside_down_crop = cv2.rotate(_make_textured_card("ring"), cv2.ROTATE_180)
+    frame = _place_on_desk(upside_down_crop)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[frame, frame]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry.default(),
+        VisionPipeline(ocr_backend=_UpsideDownRulesTextOcr()),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False)),
+    )
+
+    res = engine.process_single_scan([frame], game_id="mtg")
+    assert res["decision"] == "auto_accept"
+    assert res["scan"]["name"] == "Way of the Pyromancer"
+    assert res["diagnostics"]["geometry"]["rotated_180"] is True
