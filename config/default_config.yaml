@@ -1,0 +1,28 @@
+host: "0.0.0.0"
+port: 8000
+data_dir: "data"
+active_game: "mtg"
+auto_scan: true
+
+camera:
+  backend: "auto" # auto | v4l2 | opencv | replay
+  device: 0
+  width: 1920
+  height: 1080
+  fps: 30
+  profile_path: "config/camera_profile.json"
+
+trigger:
+  settle_ms: 400
+  motion_threshold: 8.0
+  removal_diff_threshold: 18.0
+  burst_frames: 3
+  retry_delay_ms: 150
+
+matching:
+  name_threshold: 0.85
+  margin_threshold: 0.05
+  min_sharpness: 35.0
+  lazy_thumb_cache: true
+  max_thumb_candidates: 15
+  thumb_timeout_s: 3.0
