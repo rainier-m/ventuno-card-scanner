@@ -60,12 +60,53 @@ def _quad_aspect(ordered_pts: np.ndarray) -> float:
     return float(min(w, h) / max(w, h))
 
 
+def _quad_from_contour(
+    cnt: np.ndarray,
+    frame_area: float,
+    min_area_ratio: float,
+    max_area_ratio: float,
+    aspect_tolerance: float,
+    min_extent: float = 0.78,
+    use_hull: bool = False,
+    prefer_min_area_rect: bool = False,
+) -> tuple[float, np.ndarray, float, float] | None:
+    shape_cnt = cv2.convexHull(cnt) if use_hull else cnt
+    area = float(cv2.contourArea(shape_cnt))
+    area_ratio = area / frame_area
+    if not (min_area_ratio <= area_ratio <= max_area_ratio):
+        return None
+
+    rect = cv2.minAreaRect(shape_cnt)
+    rw, rh = rect[1]
+    if rw <= 1e-3 or rh <= 1e-3:
+        return None
+    extent = area / float(rw * rh)
+    if extent < min_extent:
+        return None
+
+    if prefer_min_area_rect:
+        quad = _order_quad_points(cv2.boxPoints(rect))
+    else:
+        peri = cv2.arcLength(shape_cnt, True)
+        approx = cv2.approxPolyDP(shape_cnt, 0.02 * peri, True)
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            quad = _order_quad_points(approx)
+        else:
+            quad = _order_quad_points(cv2.boxPoints(rect))
+
+    aspect = _quad_aspect(quad)
+    if abs(aspect - TARGET_CARD_ASPECT) > aspect_tolerance:
+        return None
+    return (area_ratio, quad, aspect, area_ratio)
+
+
 def _find_best_card_quad(
     edges: np.ndarray,
     frame_area: float,
     min_area_ratio: float,
     max_area_ratio: float,
     aspect_tolerance: float,
+    min_extent: float = 0.78,
 ) -> tuple[float, np.ndarray, float, float] | None:
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
     closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
@@ -76,27 +117,69 @@ def _find_best_card_quad(
 
     best_candidate: tuple[float, np.ndarray, float, float] | None = None
     for cnt in sorted(contours, key=cv2.contourArea, reverse=True)[:10]:
-        area = float(cv2.contourArea(cnt))
-        area_ratio = area / frame_area
-        if not (min_area_ratio <= area_ratio <= max_area_ratio):
-            continue
+        cand = _quad_from_contour(
+            cnt,
+            frame_area,
+            min_area_ratio,
+            max_area_ratio,
+            aspect_tolerance,
+            min_extent=min_extent,
+            use_hull=False,
+        )
+        if cand is not None and (best_candidate is None or cand[0] > best_candidate[0]):
+            best_candidate = cand
+    return best_candidate
 
-        peri = cv2.arcLength(cnt, True)
-        approx = cv2.approxPolyDP(cnt, 0.02 * peri, True)
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            quad = _order_quad_points(approx)
-        else:
-            rect = cv2.minAreaRect(cnt)
-            box = cv2.boxPoints(rect)
-            quad = _order_quad_points(box)
 
-        aspect = _quad_aspect(quad)
-        if abs(aspect - TARGET_CARD_ASPECT) > aspect_tolerance:
-            continue
+def _find_dark_border_card_quad(
+    gray_blurred: np.ndarray,
+    frame_area: float,
+    min_area_ratio: float,
+    max_area_ratio: float,
+    aspect_tolerance: float,
+) -> tuple[float, np.ndarray, float, float] | None:
+    """Detect black-bordered TCG cards on light/colored playmats even when touching a frame edge."""
+    h, w = gray_blurred.shape[:2]
+    margin = max(8, int(w * 0.08))
+    mat_strips = np.concatenate(
+        [gray_blurred[:, :margin].reshape(-1), gray_blurred[:, w - margin :].reshape(-1)]
+    )
+    mat_luma = float(np.median(mat_strips))
+    if mat_luma < 85.0:
+        return None
 
-        # Prefer largest valid card contour
-        if best_candidate is None or area_ratio > best_candidate[0]:
-            best_candidate = (area_ratio, quad, aspect, area_ratio)
+    dark_thresh = min(72, int(mat_luma * 0.58))
+    dark_mask = (gray_blurred < dark_thresh).astype(np.uint8) * 255
+    closed = cv2.morphologyEx(
+        dark_mask,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)),
+        iterations=1,
+    )
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    best_candidate: tuple[float, np.ndarray, float, float] | None = None
+    # Sort by bounding-box area since the dark border is a hollow frame until convexHull fills it
+    ranked = sorted(
+        contours,
+        key=lambda c: cv2.minAreaRect(c)[1][0] * cv2.minAreaRect(c)[1][1],
+        reverse=True,
+    )[:8]
+    for cnt in ranked:
+        cand = _quad_from_contour(
+            cnt,
+            frame_area,
+            min_area_ratio,
+            max_area_ratio,
+            aspect_tolerance,
+            min_extent=0.82,
+            use_hull=True,
+            prefer_min_area_rect=True,
+        )
+        if cand is not None and (best_candidate is None or cand[0] > best_candidate[0]):
+            best_candidate = cand
     return best_candidate
 
 
@@ -120,7 +203,13 @@ def detect_and_deskew(
         edges, frame_area, min_area_ratio, max_area_ratio, aspect_tolerance
     )
 
-    # Color-aware fallback for borderless full-art pastel cards on colored playmats
+    # Pass 2: Dark-border card frame detector (resilient to edge-touching & mat stitching)
+    if best_candidate is None:
+        best_candidate = _find_dark_border_card_quad(
+            blurred, frame_area, min_area_ratio, max_area_ratio, aspect_tolerance
+        )
+
+    # Pass 3: Color-aware fallback for borderless full-art pastel cards on colored playmats
     if best_candidate is None:
         lab = cv2.cvtColor(cv2.GaussianBlur(frame_bgr, (5, 5), 0), cv2.COLOR_BGR2LAB)
         e_l = cv2.Canny(lab[:, :, 0], 25, 90)

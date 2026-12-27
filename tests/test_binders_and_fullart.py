@@ -445,3 +445,24 @@ def test_one_off_add_card_directly_to_binder_and_ui_hooks(tmp_path: Path):
     assert 'id="last-review-binder-select"' in html
     assert 'id="last-review-search"' in html
     assert 'id="binder-quick-add"' in html
+
+
+def test_detect_and_deskew_locks_tightly_when_card_touches_top_edge_near_mat_stitching():
+    # Light-blue playmat + bottom wood desk edge + stitching seam (matches live Cyclops desk)
+    bg = np.full((1080, 1920, 3), (148, 127, 111), dtype=np.uint8)
+    bg[930:, :] = (110, 130, 155)  # wood desk below mat
+    cv2.line(bg, (0, 925), (1920, 925), (85, 80, 75), 6)  # playmat stitching seam
+
+    # Landscape black-bordered card touching the very top pixel (y = 0) of the frame!
+    x1, y1, cw, ch = 320, 0, 1320, 905
+    bg[y1 : y1 + ch, x1 : x1 + cw] = (20, 20, 22)  # black card border
+    bg[y1 + 26 : y1 + ch - 26, x1 + 26 : x1 + cw - 26] = (210, 215, 225)  # bright card interior
+    # Simulate top-right black bezel glare highlight
+    bg[0:220, x1 + cw - 28 : x1 + cw] = (105, 105, 110)
+
+    detected = detect_and_deskew(bg)
+    assert detected is not None
+    assert detected.warped_bgr.shape == (880, 630, 3)
+    # Must stay tightly locked on the card (0.50..0.60 area) — NOT swallow the playmat/wood desk!
+    assert 0.50 <= detected.area_ratio <= 0.60
+    assert 0.65 <= detected.aspect_ratio <= 0.74
