@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -7,6 +8,8 @@ from typing import Callable, Sequence
 
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 from card_scanner.camera.base import CameraSource
 from card_scanner.catalogs.registry import CatalogRegistry
@@ -24,6 +27,9 @@ EventCallback = Callable[[dict], None]
 
 
 class ScannerEngine:
+    CAMERA_FAIL_REOPEN_THRESHOLD = 20
+    CAMERA_RETRY_SLEEP_S = 0.25
+
     def __init__(
         self,
         config: AppConfig,
@@ -65,10 +71,15 @@ class ScannerEngine:
         self._latest_frame: np.ndarray | None = None
         self._latest_detected: DetectedCard | None = None
         self._last_diagnostics: dict | None = None
-        self._latest_metrics: dict[str, float | bool] = {
+        self._camera_restarts: int = 0
+        self._last_error: str | None = None
+        self._latest_metrics: dict[str, float | bool | int | str | None] = {
             "has_card": False,
             "sharpness": 0.0,
             "glare_pct": 0.0,
+            "camera_restarts": 0,
+            "loop_alive": False,
+            "last_error": None,
         }
 
     def subscribe(self, callback: EventCallback) -> None:
@@ -143,39 +154,72 @@ class ScannerEngine:
         with self._camera_lock:
             self.camera.close()
 
+    def _reopen_camera(self) -> None:
+        logger.warning("Reopening camera after consecutive read failures")
+        with self._camera_lock:
+            try:
+                self.camera.close()
+            except Exception:
+                pass
+            time.sleep(self.CAMERA_RETRY_SLEEP_S)
+            self.camera.open()
+            if self.config.camera.profile_path.exists():
+                self.camera.load_profile(self.config.camera.profile_path)
+        with self._lock:
+            self._camera_restarts += 1
+            self._latest_metrics["camera_restarts"] = self._camera_restarts
+
     def _run_loop(self) -> None:
+        consecutive_none = 0
         while not self._stop_event.is_set():
-            frame = self._safe_read_frame()
-            if frame is None:
-                time.sleep(0.05)
+            try:
+                frame = self._safe_read_frame()
+                if frame is None:
+                    consecutive_none += 1
+                    if consecutive_none >= self.CAMERA_FAIL_REOPEN_THRESHOLD:
+                        consecutive_none = 0
+                        self._reopen_camera()
+                    else:
+                        time.sleep(0.05)
+                    continue
+                consecutive_none = 0
+
+                detected = detect_and_deskew(frame)
+                should_scan = False
+                with self._lock:
+                    self._latest_frame = frame
+                    self._latest_detected = detected
+                    self._latest_metrics = {
+                        "has_card": detected is not None,
+                        "sharpness": round(detected.sharpness, 1) if detected else 0.0,
+                        "glare_pct": round(detected.glare_pct, 1) if detected else 0.0,
+                        "camera_restarts": self._camera_restarts,
+                        "loop_alive": True,
+                        "last_error": self._last_error,
+                    }
+                    if self.auto_scan:
+                        ts_ms = time.monotonic() * 1000.0
+                        should_scan = self.trigger.update(
+                            frame,
+                            has_card=(detected is not None),
+                            timestamp_ms=ts_ms,
+                            card_crop=(detected.warped_bgr if detected is not None else None),
+                        )
+
+                if should_scan:
+                    burst = [frame]
+                    for _ in range(max(0, self.config.trigger.burst_frames - 1)):
+                        f2 = self._safe_read_frame()
+                        if f2 is not None:
+                            burst.append(f2)
+                    self.process_single_scan(burst)
+            except Exception as exc:
+                logger.exception("Unhandled error in scanner loop; keeping thread alive")
+                with self._lock:
+                    self._last_error = f"{type(exc).__name__}: {exc}"
+                    self._latest_metrics["last_error"] = self._last_error
+                time.sleep(0.1)
                 continue
-
-            detected = detect_and_deskew(frame)
-            should_scan = False
-            with self._lock:
-                self._latest_frame = frame
-                self._latest_detected = detected
-                self._latest_metrics = {
-                    "has_card": detected is not None,
-                    "sharpness": round(detected.sharpness, 1) if detected else 0.0,
-                    "glare_pct": round(detected.glare_pct, 1) if detected else 0.0,
-                }
-                if self.auto_scan:
-                    ts_ms = time.monotonic() * 1000.0
-                    should_scan = self.trigger.update(
-                        frame,
-                        has_card=(detected is not None),
-                        timestamp_ms=ts_ms,
-                        card_crop=(detected.warped_bgr if detected is not None else None),
-                    )
-
-            if should_scan:
-                burst = [frame]
-                for _ in range(max(0, self.config.trigger.burst_frames - 1)):
-                    f2 = self._safe_read_frame()
-                    if f2 is not None:
-                        burst.append(f2)
-                self.process_single_scan(burst)
             time.sleep(0.03)
 
     def get_latest_frame(self) -> np.ndarray | None:
@@ -184,9 +228,13 @@ class ScannerEngine:
                 return self._latest_frame.copy()
         return self._safe_read_frame()
 
-    def get_metrics(self) -> dict[str, float | bool]:
+    def get_metrics(self) -> dict[str, float | bool | int | str | None]:
         with self._lock:
-            return dict(self._latest_metrics)
+            metrics = dict(self._latest_metrics)
+            metrics["loop_alive"] = bool(self._thread is not None and self._thread.is_alive())
+            metrics["camera_restarts"] = self._camera_restarts
+            metrics["last_error"] = self._last_error
+            return metrics
 
     def get_last_diagnostics(self) -> dict | None:
         with self._lock:

@@ -7,11 +7,12 @@ Wants=network-online.target
 Type=simple
 User=arduino
 WorkingDirectory=/home/arduino/ventuno-card-scanner
+Environment=PYTHONUNBUFFERED=1
 # Use --tailscale-only (127.0.0.1) for tailnet-only access via `tailscale serve`,
 # or `--host 0.0.0.0` to allow both direct LAN and Tailscale access.
 ExecStart=/home/arduino/ventuno-card-scanner/.venv/bin/card-scanner serve --tailscale-only --port 8000
-Restart=on-failure
-RestartSec=3
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target

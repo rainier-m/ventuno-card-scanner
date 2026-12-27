@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -351,19 +351,24 @@ def build_router(
         return FileResponse(str(target), media_type="image/jpeg")
 
     @router.get("/stream/mjpeg")
-    async def mjpeg_stream(roi: bool | None = None):
+    async def mjpeg_stream(request: Request, roi: bool | None = None):
         async def _gen():
-            while True:
-                jpeg = await asyncio.to_thread(
-                    engine.get_latest_annotated_jpeg,
-                    roi if roi is not None else engine.show_roi_overlay,
-                )
-                if jpeg:
-                    yield (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    jpeg = await asyncio.to_thread(
+                        engine.get_latest_annotated_jpeg,
+                        roi if roi is not None else engine.show_roi_overlay,
                     )
-                await asyncio.sleep(0.1)
+                    if jpeg:
+                        yield (
+                            b"--frame\r\n"
+                            b"Content-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+                        )
+                    await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                return
 
         return StreamingResponse(
             _gen(),
