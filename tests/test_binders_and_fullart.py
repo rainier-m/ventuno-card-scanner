@@ -221,3 +221,61 @@ def test_matcher_finds_exact_basic_land_plains_among_many_printings_by_collector
     assert res.decision == "auto_accept"
     assert res.matched_card is not None
     assert res.matched_card.printing_id == "fra-271"
+
+
+def test_mtg_token_leviathan_t0006_fra_maps_to_tfra_and_auto_accepts(tmp_data_dir: Path):
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="tfra-6",
+                name="Leviathan",
+                set_code="tfra",
+                set_name="Reality Fracture Tokens",
+                collector_number="6",
+                card_type="Token Creature — Leviathan",
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="4bb-80",
+                name="Leviathan",
+                set_code="4bb",
+                set_name="Fourth Edition Foreign Black Border",
+                collector_number="80",
+                card_type="Creature — Leviathan",
+                price_usd=7.50,
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="drk-30",
+                name="Leviathan",
+                set_code="drk",
+                set_name="The Dark",
+                collector_number="30",
+                card_type="Creature — Leviathan",
+                price_usd=9.31,
+            ),
+        ]
+    )
+
+    adapter = MagicAdapter()
+    # Exact live OCR output from Ventuno Q on Reality Fracture Leviathan Token!
+    ext = adapter.parse_ocr_lines(
+        lines=["LEVI", "ATL", "T0006", "FRA", "EN", "MAXIME", "MINARD"],
+        roi_texts={
+            "title": "LEVI ATL",
+            "type_line": "",
+            "collector": "T0006\nFRA EN MAXIME MINARD",
+        },
+    )
+    assert ext.collector_number == "0006"
+    assert ext.set_code == "TFRA"
+    assert ext.metadata.get("is_token") is True
+
+    matcher = CardMatcher(db, ThumbnailCache(tmp_data_dir / "thumbs", db, enabled=False))
+    res = matcher.match("mtg", ext)
+    assert res.decision == "auto_accept"
+    assert res.matched_card is not None
+    assert res.matched_card.printing_id == "tfra-6"
+    assert res.matched_card.set_code == "tfra"

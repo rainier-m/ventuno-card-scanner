@@ -74,6 +74,12 @@ class CardMatcher:
                 game_id, extraction.set_code, extraction.collector_number
             ):
                 by_id[c.printing_id] = c
+            base_set = str(extraction.metadata.get("base_set_code") or "").strip()
+            if base_set and not by_id:
+                for c in self.catalog_db.find_by_set_collector(
+                    game_id, base_set, extraction.collector_number
+                ):
+                    by_id[c.printing_id] = c
 
         if extraction.title_text.strip() and extraction.collector_number:
             # Essential for Basic Lands (800+ printings of Plains/Island/etc.) when set_code is missed
@@ -121,7 +127,10 @@ class CardMatcher:
         ext_set = (extraction.set_code or "").strip().lower()
         ext_col = normalize_collector(extraction.collector_number or "")
 
-        is_token_ocr = "token" in (extraction.type_line or "").lower()
+        is_token_ocr = ("token" in (extraction.type_line or "").lower()) or bool(
+            extraction.metadata.get("is_token")
+        )
+        has_nontoken_type = bool((extraction.type_line or "").strip()) and not is_token_ocr
         scored: list[CandidateMatch] = []
         for card in raw_cards:
             n_score = _name_similarity(extraction.title_text, card.name)
@@ -130,8 +139,12 @@ class CardMatcher:
                 for line in extraction.raw_lines[:4]:
                     n_score = max(n_score, _name_similarity(line, card.name))
 
-            # Penalize Token cards when the scanned card's type line is clearly a non-token card
-            if not is_token_ocr and card.card_type.lower().startswith("token"):
+            is_token_card = card.card_type.lower().startswith("token")
+            # Penalize Token cards when we clearly read a non-token type line (e.g. Thalia vs Survivor token)
+            if has_nontoken_type and is_token_card:
+                n_score = max(0.0, n_score - 0.12)
+            # Penalize non-token cards when footer/type explicitly indicates a Token (e.g. T0006 Leviathan)
+            elif is_token_ocr and not is_token_card:
                 n_score = max(0.0, n_score - 0.12)
 
             set_match = bool(ext_set and card.set_code.lower() == ext_set)

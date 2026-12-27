@@ -57,23 +57,35 @@ class MagicAdapter(CatalogAdapter):
 
         collector_number: str | None = None
         set_code: str | None = None
+        is_token = "token" in type_line.lower()
+
+        # Pattern 0: Token rarity prefix with or without space ("T 0006" or "T0006")
+        m_token = re.search(r"\bT\s*(\d{3,4}[A-Za-z]?)\b", collector_block)
+        if m_token:
+            collector_number = m_token.group(1)
+            is_token = True
 
         # Pattern 1: "240/300 LTC" or "0378/450"
-        m_slash = re.search(r"\b(\d{1,4}[A-Za-z]?)\s*/\s*\d{1,4}\b", collector_block)
-        if m_slash:
-            collector_number = m_slash.group(1)
-
-        # Pattern 2a: Modern 2024+ footer "R 0087" / "U 0254" / "P 0437" (rarity letter before collector number)
         if not collector_number:
-            m_rarity_first = re.search(r"\b[CURMLSTP]\s+(\d{1,4}[A-Za-z]?)\b", collector_block)
+            m_slash = re.search(r"\b(\d{1,4}[A-Za-z]?)\s*/\s*\d{1,4}\b", collector_block)
+            if m_slash:
+                collector_number = m_slash.group(1)
+
+        # Pattern 2a: Modern 2024+ footer "R 0087" / "U 0254" / "P 0437" / "T 0006" (rarity before collector #)
+        if not collector_number:
+            m_rarity_first = re.search(r"\b([CURMLSTP])\s+(\d{1,4}[A-Za-z]?)\b", collector_block)
             if m_rarity_first:
-                collector_number = m_rarity_first.group(1)
+                collector_number = m_rarity_first.group(2)
+                if m_rarity_first.group(1) == "T":
+                    is_token = True
 
         # Pattern 2b: Classic M15 footer "0378 U" / "378 R" / "0378 M" / "0378 C"
         if not collector_number:
-            m_rarity = re.search(r"\b(\d{1,4}[A-Za-z]?)\s+[CURMLSTP]\b", collector_block)
+            m_rarity = re.search(r"\b(\d{1,4}[A-Za-z]?)\s+([CURMLSTP])\b", collector_block)
             if m_rarity:
                 collector_number = m_rarity.group(1)
+                if m_rarity.group(2) == "T":
+                    is_token = True
 
         if not collector_number:
             m_num = re.search(r"\b(\d{2,4}[a-z]?)\b", collector_block)
@@ -81,8 +93,16 @@ class MagicAdapter(CatalogAdapter):
                 collector_number = m_num.group(1)
 
         # Set code: 3-4 ALL-CAPS alphanumeric token (avoids lowercase rules text like "your" / "hand")
-        # Supports non-foil dot (FRA • EN) and foil star (FRA ★ EN / FRA * EN)
-        m_dot = re.search(r"\b([A-Z0-9]{3,4})\s*[•·\-\*★]\s*[A-Z]{2}\b", collector_block)
+        # Supports non-foil dot (FRA • EN), foil star (FRA ★ EN), or space before language code (FRA EN)
+        m_dot = re.search(
+            r"\b([A-Z0-9]{3,4})\s*[•·\-\*★]\s*[A-Z]{2}\b",
+            collector_block,
+        )
+        if not m_dot:
+            m_dot = re.search(
+                r"\b([A-Z0-9]{3,4})\s+(?:EN|JP|DE|FR|IT|ES|PT|RU|KO)\b",
+                collector_block,
+            )
         if m_dot and m_dot.group(1) not in _MTG_STOP_TOKENS:
             set_code = m_dot.group(1)
         else:
@@ -91,6 +111,14 @@ class MagicAdapter(CatalogAdapter):
                     set_code = tok
                     break
 
+        metadata: dict[str, object] = {}
+        if is_token:
+            metadata["is_token"] = True
+            if set_code and not set_code.upper().startswith("T"):
+                # Scryfall stores MTG Token sets under "t<set_code>" (e.g. FRA -> TFRA)
+                metadata["base_set_code"] = set_code
+                set_code = f"T{set_code}"
+
         return OcrExtraction(
             game_id=self.game_id,
             title_text=title,
@@ -98,6 +126,7 @@ class MagicAdapter(CatalogAdapter):
             collector_number=collector_number,
             type_line=type_line,
             raw_lines=raw_lines,
+            metadata=metadata,
         )
 
     def sync(
