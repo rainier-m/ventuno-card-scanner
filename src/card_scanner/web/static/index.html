@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Ventuno Card Scanner</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot" id="ws-dot" title="WebSocket status"></span>
+      <h1>Ventuno Card Scanner</h1>
+    </div>
+    <div class="topbar-controls">
+      <select id="game-select" aria-label="Active Game">
+        <option value="mtg">Magic: The Gathering</option>
+        <option value="cyberpunk">Cyberpunk TCG</option>
+        <option value="sorcery">Sorcery: Contested Realm</option>
+        <option value="auto">Auto-Detect</option>
+      </select>
+      <select id="session-select" aria-label="Active Session"></select>
+      <button id="new-session-btn" class="btn btn-sm">+ Session</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="scan">Scan</button>
+    <button class="tab" data-tab="review">Review <span class="badge" id="review-badge">0</span></button>
+    <button class="tab" data-tab="collection">Collection <span class="badge muted" id="collection-badge">0</span></button>
+    <button class="tab" data-tab="calibrate">Calibrate &amp; Setup</button>
+  </nav>
+
+  <main class="container">
+    <!-- SCAN TAB -->
+    <section id="tab-scan" class="tab-panel active">
+      <div class="scan-grid">
+        <div class="card-panel">
+          <div class="panel-header">
+            <h2>Live Camera</h2>
+            <div class="metrics-bar">
+              <span class="pill" id="metric-card">No Card</span>
+              <span class="pill" id="metric-sharp">Sharpness: —</span>
+              <span class="pill" id="metric-glare">Glare: —</span>
+            </div>
+          </div>
+          <div class="video-wrap">
+            <img id="mjpeg-feed" src="/stream/mjpeg" alt="Live webcam feed" />
+          </div>
+          <div class="action-row">
+            <button id="scan-now-btn" class="btn btn-primary btn-lg">Scan Now</button>
+            <label class="toggle-chip">
+              <input type="checkbox" id="auto-scan-toggle" checked />
+              <span>Auto-Scan</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="roi-toggle" />
+              <span>ROI Overlay</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chime-toggle" checked />
+              <span>Chime</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="side-stack">
+          <div class="card-panel" id="last-scan-panel">
+            <div class="panel-header">
+              <h2>Last Scanned Card</h2>
+              <span class="pill" id="last-confidence">—</span>
+            </div>
+            <div id="last-scan-empty" class="empty-state">
+              Place a Magic or Cyberpunk card under the Logitech webcam or tap <strong>Scan Now</strong>.
+            </div>
+            <div id="last-scan-body" class="last-card hidden">
+              <img id="last-scan-img" alt="Scanned card crop" />
+              <div class="last-card-meta">
+                <h3 id="last-scan-name"></h3>
+                <p id="last-scan-set" class="subtle"></p>
+                <p id="last-scan-price" class="price"></p>
+                <div class="inline-controls">
+                  <select id="last-finish-select">
+                    <option value="nonfoil">Non-Foil</option>
+                    <option value="foil">Foil</option>
+                    <option value="etched">Etched</option>
+                    <option value="promo">Promo</option>
+                  </select>
+                  <button id="last-undo-btn" class="btn btn-danger btn-sm">Undo</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-panel">
+            <div class="panel-header">
+              <h2>Recent Scans</h2>
+              <span class="subtle" id="session-value">$0.00</span>
+            </div>
+            <ul id="recent-feed" class="recent-list"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- REVIEW TAB -->
+    <section id="tab-review" class="tab-panel">
+      <div class="card-panel">
+        <div class="panel-header">
+          <h2>Low-Confidence Review Queue</h2>
+          <button id="refresh-review-btn" class="btn btn-sm">Refresh</button>
+        </div>
+        <p class="subtle">Uncertain or ambiguous scans land here instead of contaminating your collection. Tap the correct candidate or search manually.</p>
+        <div id="review-list" class="review-grid"></div>
+      </div>
+    </section>
+
+    <!-- COLLECTION TAB -->
+    <section id="tab-collection" class="tab-panel">
+      <div class="card-panel">
+        <div class="panel-header wrap">
+          <div>
+            <h2>Scanned Collection</h2>
+            <p class="subtle" id="collection-stats">0 cards · $0.00 est.</p>
+          </div>
+          <div class="export-row">
+            <a class="btn btn-sm" href="/api/export/archidekt">Archidekt CSV</a>
+            <a class="btn btn-sm" href="/api/export/csv">Generic CSV</a>
+            <a class="btn btn-sm" href="/api/export/json">JSON</a>
+            <a class="btn btn-sm btn-primary" href="/api/export/obsidian">Obsidian MD</a>
+          </div>
+        </div>
+        <div class="filter-row">
+          <input type="search" id="col-search" placeholder="Filter by name, set, or number..." />
+          <select id="col-game-filter">
+            <option value="">All Games</option>
+            <option value="mtg">Magic: The Gathering</option>
+            <option value="cyberpunk">Cyberpunk TCG</option>
+            <option value="sorcery">Sorcery: Contested Realm</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Qty</th>
+                <th>Game</th>
+                <th>Card Name</th>
+                <th>Set / #</th>
+                <th>Finish</th>
+                <th>Est. USD</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="collection-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- CALIBRATE & SETUP TAB -->
+    <section id="tab-calibrate" class="tab-panel">
+      <div class="calibrate-grid">
+        <div class="card-panel">
+          <div class="panel-header">
+            <h2>Logitech Webcam Controls (V4L2)</h2>
+            <button id="save-profile-btn" class="btn btn-sm btn-primary">Save Profile</button>
+          </div>
+          <p class="subtle">Lock manual focus and exposure so the C922x stops hunting and keeps collector numbers crisp.</p>
+          <div id="camera-controls-list" class="controls-stack"></div>
+        </div>
+
+        <div class="card-panel">
+          <div class="panel-header">
+            <h2>Local Calibration &amp; Benchmark</h2>
+            <button id="run-bench-btn" class="btn btn-sm btn-primary">Run Benchmark</button>
+          </div>
+          <p class="subtle">Place 5–20 real Magic or Cyberpunk cards under the camera, tag each sample, then run the benchmark to measure and tune OCR accuracy.</p>
+          <form id="cal-sample-form" class="form-grid">
+            <input type="text" id="cal-name" placeholder="Expected Card Name (e.g. Sol Ring)" required />
+            <input type="text" id="cal-set" placeholder="Set Code (e.g. cmm / MS01-WNC)" />
+            <input type="text" id="cal-col" placeholder="Collector # (e.g. 378 / 001)" />
+            <button type="submit" class="btn">Capture Sample</button>
+          </form>
+          <div id="bench-output" class="bench-box subtle">No benchmark run yet.</div>
+        </div>
+
+        <div class="card-panel">
+          <div class="panel-header">
+            <h2>Card Catalog Sync &amp; Import</h2>
+          </div>
+          <div id="catalog-counts" class="counts-row"></div>
+          <div class="action-row">
+            <button class="btn" data-sync="mtg">Sync MTG (Scryfall)</button>
+            <button class="btn" data-sync="cyberpunk">Sync Cyberpunk (PokéWallet / Seed)</button>
+            <button class="btn" data-sync="sorcery">Sync Sorcery</button>
+          </div>
+          <form id="import-form" class="form-grid">
+            <select id="import-game">
+              <option value="cyberpunk">Cyberpunk TCG</option>
+              <option value="mtg">Magic: The Gathering</option>
+              <option value="sorcery">Sorcery: Contested Realm</option>
+            </select>
+            <input type="file" id="import-file" accept=".json,.csv" required />
+            <button type="submit" class="btn btn-sm">Upload JSON / CSV</button>
+          </form>
+          <p id="sync-status" class="subtle"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

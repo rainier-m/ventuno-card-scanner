@@ -1,0 +1,460 @@
+(() => {
+  const state = {
+    activeGame: "mtg",
+    activeSessionId: 1,
+    lastScan: null,
+    chimeEnabled: true,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add("hidden"), 2800);
+  }
+
+  function playChime(ok = true) {
+    if (!state.chimeEnabled || !window.AudioContext) return;
+    try {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = ok ? 880 : 340;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + (ok ? 0.1 : 0.22));
+    } catch (_) {}
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(txt || res.statusText);
+    }
+    return res.json();
+  }
+
+  // Tabs
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      $("tab-" + btn.dataset.tab).classList.add("active");
+      if (btn.dataset.tab === "review") loadReview();
+      if (btn.dataset.tab === "collection") loadCollection();
+      if (btn.dataset.tab === "calibrate") loadCameraControls();
+    });
+  });
+
+  function renderLastScan(scan) {
+    state.lastScan = scan;
+    $("last-scan-empty").classList.add("hidden");
+    $("last-scan-body").classList.remove("hidden");
+    $("last-scan-name").textContent = scan.name;
+    $("last-scan-set").textContent = `${scan.game_id.toUpperCase()} · ${scan.set_name || scan.set_code.toUpperCase()} #${scan.collector_number || "—"}`;
+    $("last-scan-price").textContent = scan.price_usd != null ? `$${Number(scan.price_usd).toFixed(2)} USD` : "Price N/A";
+    $("last-confidence").textContent = `${Math.round((scan.confidence || 0) * 100)}%`;
+    $("last-finish-select").value = scan.finish || "nonfoil";
+    if (scan.image_path) {
+      $("last-scan-img").src = `/api/scans/${encodeURIComponent(scan.image_path)}`;
+    }
+  }
+
+  function prependRecent(label, tag, ok = true) {
+    const li = document.createElement("li");
+    const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    li.innerHTML = `<span>${ts} · ${label}</span><span class="pill ${ok ? "ok" : "warn"}">${tag}</span>`;
+    const list = $("recent-feed");
+    list.prepend(li);
+    while (list.children.length > 30) list.removeChild(list.lastChild);
+  }
+
+  async function refreshStatus() {
+    const data = await api("/api/status");
+    state.activeGame = data.active_game;
+    state.activeSessionId = data.active_session_id;
+    $("game-select").value = data.active_game;
+    $("auto-scan-toggle").checked = data.auto_scan;
+    $("roi-toggle").checked = data.show_roi_overlay;
+
+    $("review-badge").textContent = data.summary.pending_review;
+    $("collection-badge").textContent = data.summary.total_cards;
+    $("session-value").textContent = `$${Number(data.summary.estimated_value_usd).toFixed(2)}`;
+
+    const m = data.metrics || {};
+    $("metric-card").textContent = m.has_card ? "Card Detected" : "No Card";
+    $("metric-card").className = "pill " + (m.has_card ? "ok" : "");
+    $("metric-sharp").textContent = `Sharpness: ${m.sharpness ?? 0}`;
+    $("metric-glare").textContent = `Glare: ${m.glare_pct ?? 0}%`;
+    $("metric-glare").className = "pill " + ((m.glare_pct || 0) > 15 ? "warn" : "");
+
+    const countsEl = $("catalog-counts");
+    countsEl.innerHTML = "";
+    Object.entries(data.catalog_counts || {}).forEach(([g, c]) => {
+      const span = document.createElement("span");
+      span.className = "pill";
+      span.textContent = `${g.toUpperCase()}: ${c.toLocaleString()} cards`;
+      countsEl.appendChild(span);
+    });
+  }
+
+  async function loadSessions() {
+    const data = await api("/api/sessions");
+    const sel = $("session-select");
+    sel.innerHTML = "";
+    data.sessions.forEach((s) => {
+      const opt = document.createElement("option");
+      opt.value = s.id;
+      opt.textContent = s.name;
+      if (s.id === data.active_session_id) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  async function loadReview() {
+    const data = await api("/api/review");
+    const wrap = $("review-list");
+    wrap.innerHTML = "";
+    if (!data.items.length) {
+      wrap.innerHTML = '<div class="empty-state">No pending review items. Nice!</div>';
+      return;
+    }
+    data.items.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "review-card";
+      const imgHtml = item.image_path
+        ? `<img src="/api/scans/${encodeURIComponent(item.image_path)}" alt="Flagged crop" />`
+        : "";
+      card.innerHTML = `
+        <div class="review-top">
+          ${imgHtml}
+          <div>
+            <span class="pill warn">${item.reason}</span>
+            <p class="subtle">Game: ${item.game_id.toUpperCase()} · ${Math.round(item.confidence * 100)}%</p>
+            <p class="subtle">OCR: ${item.raw_ocr_text || "(empty)"}</p>
+          </div>
+        </div>
+        <div class="cand-list"></div>
+        <div class="inline-controls">
+          <input type="search" class="rev-search" placeholder="Manual search in ${item.game_id}..." />
+          <button class="btn btn-danger btn-sm rev-discard">Discard</button>
+        </div>
+        <div class="rev-search-results"></div>
+      `;
+      const candList = card.querySelector(".cand-list");
+      (item.candidates || []).forEach((c) => {
+        const b = document.createElement("button");
+        b.className = "btn cand-btn";
+        b.innerHTML = `<span>${c.card.name} (${c.card.set_code.toUpperCase()} #${c.card.collector_number})</span><span>${Math.round(c.score * 100)}%</span>`;
+        b.addEventListener("click", () => resolveReview(item.id, c.card.game_id, c.card.printing_id));
+        candList.appendChild(b);
+      });
+
+      const searchInput = card.querySelector(".rev-search");
+      const resultsBox = card.querySelector(".rev-search-results");
+      searchInput.addEventListener("input", async () => {
+        const q = searchInput.value.trim();
+        if (q.length < 2) { resultsBox.innerHTML = ""; return; }
+        const res = await api(`/api/catalog/search?game_id=${encodeURIComponent(item.game_id)}&q=${encodeURIComponent(q)}&limit=5`);
+        resultsBox.innerHTML = "";
+        res.items.forEach((c) => {
+          const b = document.createElement("button");
+          b.className = "btn cand-btn";
+          b.textContent = `${c.name} (${c.set_code.toUpperCase()} #${c.collector_number})`;
+          b.addEventListener("click", () => resolveReview(item.id, c.game_id, c.printing_id));
+          resultsBox.appendChild(b);
+        });
+      });
+
+      card.querySelector(".rev-discard").addEventListener("click", async () => {
+        await api(`/api/review/${item.id}/discard`, { method: "POST" });
+        showToast("Review item discarded");
+        loadReview();
+        refreshStatus();
+      });
+      wrap.appendChild(card);
+    });
+  }
+
+  async function resolveReview(reviewId, gameId, printingId) {
+    await api(`/api/review/${reviewId}/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_id: gameId, printing_id: printingId, finish: "nonfoil" }),
+    });
+    showToast("Card confirmed into collection");
+    loadReview();
+    refreshStatus();
+  }
+
+  async function loadCollection() {
+    const q = $("col-search").value.trim();
+    const g = $("col-game-filter").value;
+    const params = new URLSearchParams();
+    if (q) params.set("search", q);
+    if (g) params.set("game_id", g);
+    const data = await api(`/api/collection?${params.toString()}`);
+    $("collection-stats").textContent = `${data.summary.total_cards} cards · $${Number(data.summary.estimated_value_usd).toFixed(2)} est.`;
+    const tbody = $("collection-tbody");
+    tbody.innerHTML = "";
+    data.items.forEach((s) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${s.quantity}</td>
+        <td><span class="pill">${s.game_id}</span></td>
+        <td>${s.name}</td>
+        <td>${(s.set_code || "").toUpperCase()} #${s.collector_number || "—"}</td>
+        <td>${s.finish}</td>
+        <td>${s.price_usd != null ? "$" + Number(s.price_usd).toFixed(2) : "—"}</td>
+        <td><button class="btn btn-danger btn-sm">×</button></td>
+      `;
+      tr.querySelector("button").addEventListener("click", async () => {
+        await api(`/api/collection/${s.id}`, { method: "DELETE" });
+        loadCollection();
+        refreshStatus();
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function loadCameraControls() {
+    const data = await api("/api/camera/controls");
+    const box = $("camera-controls-list");
+    box.innerHTML = "";
+    if (!data.controls.length) {
+      box.innerHTML = '<div class="empty-state">No adjustable V4L2/OpenCV controls detected on this camera.</div>';
+      return;
+    }
+    data.controls.forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "ctrl-row";
+      row.innerHTML = `
+        <div class="ctrl-row-top">
+          <label>${c.name}</label>
+          <span class="val-label">${c.value}</span>
+        </div>
+        <input type="range" min="${c.min_value}" max="${c.max_value}" step="${c.step || 1}" value="${c.value}" />
+      `;
+      const input = row.querySelector("input");
+      const valLabel = row.querySelector(".val-label");
+      input.addEventListener("input", () => { valLabel.textContent = input.value; });
+      input.addEventListener("change", async () => {
+        await api("/api/camera/controls", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: c.name, value: Number(input.value) }),
+        });
+      });
+      box.appendChild(row);
+    });
+  }
+
+  // Controls & events
+  $("game-select").addEventListener("change", async (e) => {
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active_game: e.target.value }),
+    });
+    showToast(`Game switched to ${e.target.value.toUpperCase()}`);
+    refreshStatus();
+  });
+
+  $("session-select").addEventListener("change", async (e) => {
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active_session_id: Number(e.target.value) }),
+    });
+    refreshStatus();
+  });
+
+  $("new-session-btn").addEventListener("click", async () => {
+    const name = prompt("New scan session name:", "Box " + new Date().toLocaleDateString());
+    if (!name) return;
+    await api("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, game_id: state.activeGame }),
+    });
+    await loadSessions();
+    refreshStatus();
+  });
+
+  $("auto-scan-toggle").addEventListener("change", async (e) => {
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_scan: e.target.checked }),
+    });
+  });
+
+  $("roi-toggle").addEventListener("change", async (e) => {
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ show_roi_overlay: e.target.checked }),
+    });
+  });
+
+  $("chime-toggle").addEventListener("change", (e) => {
+    state.chimeEnabled = e.target.checked;
+  });
+
+  $("scan-now-btn").addEventListener("click", async () => {
+    $("scan-now-btn").disabled = true;
+    try {
+      const res = await api("/api/scan/trigger", { method: "POST" });
+      if (res.decision === "no_card") showToast("No 63x88mm card detected in frame");
+      if (res.decision === "no_frame") showToast("Camera frame unavailable");
+    } catch (err) {
+      showToast("Scan error: " + err.message);
+    } finally {
+      $("scan-now-btn").disabled = false;
+    }
+  });
+
+  $("last-finish-select").addEventListener("change", async (e) => {
+    if (!state.lastScan) return;
+    const updated = await api(`/api/collection/${state.lastScan.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ finish: e.target.value }),
+    });
+    state.lastScan = updated;
+    showToast(`Finish updated to ${updated.finish}`);
+  });
+
+  $("last-undo-btn").addEventListener("click", async () => {
+    if (!state.lastScan) return;
+    await api(`/api/collection/${state.lastScan.id}`, { method: "DELETE" });
+    showToast(`Removed ${state.lastScan.name}`);
+    state.lastScan = null;
+    $("last-scan-body").classList.add("hidden");
+    $("last-scan-empty").classList.remove("hidden");
+    refreshStatus();
+  });
+
+  $("refresh-review-btn").addEventListener("click", loadReview);
+  $("col-search").addEventListener("input", loadCollection);
+  $("col-game-filter").addEventListener("change", loadCollection);
+
+  $("save-profile-btn").addEventListener("click", async () => {
+    const res = await api("/api/camera/profile/save", { method: "POST" });
+    showToast(`Saved camera profile to ${res.path}`);
+  });
+
+  $("cal-sample-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api("/api/calibrate/sample", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        game_id: state.activeGame === "auto" ? "mtg" : state.activeGame,
+        expected_name: $("cal-name").value.trim(),
+        expected_set: $("cal-set").value.trim(),
+        expected_collector: $("cal-col").value.trim(),
+      }),
+    });
+    showToast("Calibration sample saved");
+    $("cal-sample-form").reset();
+  });
+
+  $("run-bench-btn").addEventListener("click", async () => {
+    $("bench-output").textContent = "Running calibration benchmark...";
+    const gid = state.activeGame === "auto" ? "mtg" : state.activeGame;
+    const rep = await api("/api/calibrate/benchmark", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_id: gid }),
+    });
+    const rows = (rep.samples || [])
+      .map((s) => `[${s.printing_ok ? "OK" : s.name_ok ? "NAME" : "MISS"}] ${s.expected_name} -> ${s.predicted_name || "none"} (${Math.round(s.confidence * 100)}%, ${s.reason}) | OCR: ${s.raw_ocr}`)
+      .join("\n");
+    $("bench-output").textContent =
+      `Game: ${rep.game_id} | Accuracy: ${rep.name_correct}/${rep.total} (${(rep.accuracy * 100).toFixed(1)}%) | Avg: ${rep.avg_latency_ms} ms\n\n` +
+      (rows || "No saved samples yet.");
+  });
+
+  document.querySelectorAll("[data-sync]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const gid = btn.dataset.sync;
+      $("sync-status").textContent = `Syncing ${gid.toUpperCase()} catalog...`;
+      try {
+        const res = await api("/api/catalog/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ game_id: gid }),
+        });
+        $("sync-status").textContent = `Synced ${res.upserted.toLocaleString()} ${gid.toUpperCase()} cards.`;
+        refreshStatus();
+      } catch (err) {
+        $("sync-status").textContent = `Sync failed: ${err.message}`;
+      }
+    });
+  });
+
+  $("import-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = $("import-file");
+    if (!fileInput.files.length) return;
+    const fd = new FormData();
+    fd.append("game_id", $("import-game").value);
+    fd.append("file", fileInput.files[0]);
+    try {
+      const res = await api("/api/catalog/import", { method: "POST", body: fd });
+      $("sync-status").textContent = `Imported ${res.imported} cards into ${res.game_id.toUpperCase()}.`;
+      refreshStatus();
+    } catch (err) {
+      $("sync-status").textContent = `Import failed: ${err.message}`;
+    }
+  });
+
+  // WebSocket live updates
+  function connectWs() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws/events`);
+    ws.onopen = () => $("ws-dot").classList.add("live");
+    ws.onclose = () => {
+      $("ws-dot").classList.remove("live");
+      setTimeout(connectWs, 2000);
+    };
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "scan_accepted" && msg.scan) {
+        renderLastScan(msg.scan);
+        prependRecent(`${msg.scan.name} (${(msg.scan.set_code || "").toUpperCase()})`, `${Math.round((msg.scan.confidence || 0) * 100)}%`, true);
+        playChime(true);
+        refreshStatus();
+      } else if (msg.type === "scan_review" && msg.review) {
+        prependRecent(`Review: ${msg.review.raw_ocr_text || msg.review.reason}`, "REVIEW", false);
+        playChime(false);
+        showToast("Flagged scan added to Review Queue");
+        refreshStatus();
+      }
+    };
+  }
+
+  // Spacebar shortcut for fast desk scanning
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && document.activeElement.tagName !== "INPUT") {
+      e.preventDefault();
+      $("scan-now-btn").click();
+    }
+  });
+
+  (async function init() {
+    await loadSessions();
+    await refreshStatus();
+    connectWs();
+    setInterval(refreshStatus, 2500);
+  })();
+})();
