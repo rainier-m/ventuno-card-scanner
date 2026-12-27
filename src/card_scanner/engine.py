@@ -51,6 +51,7 @@ class ScannerEngine:
 
         self.trigger = MotionSettleTrigger(
             settle_ms=config.trigger.settle_ms,
+            empty_reset_ms=config.trigger.empty_reset_ms,
             motion_threshold=config.trigger.motion_threshold,
             removal_diff_threshold=config.trigger.removal_diff_threshold,
         )
@@ -63,6 +64,7 @@ class ScannerEngine:
 
         self._latest_frame: np.ndarray | None = None
         self._latest_detected: DetectedCard | None = None
+        self._last_diagnostics: dict | None = None
         self._latest_metrics: dict[str, float | bool] = {
             "has_card": False,
             "sharpness": 0.0,
@@ -186,6 +188,10 @@ class ScannerEngine:
         with self._lock:
             return dict(self._latest_metrics)
 
+    def get_last_diagnostics(self) -> dict | None:
+        with self._lock:
+            return dict(self._last_diagnostics) if self._last_diagnostics is not None else None
+
     def get_latest_annotated_jpeg(self, show_roi: bool | None = None) -> bytes | None:
         with self._lock:
             frame = self._latest_frame.copy() if self._latest_frame is not None else None
@@ -248,14 +254,15 @@ class ScannerEngine:
 
     def _recognize_frame(
         self, frame_bgr: np.ndarray, game_id: str
-    ) -> tuple[DetectedCard | None, MatchResult | None]:
+    ) -> tuple[DetectedCard | None, MatchResult | None, bool]:
         games_to_try = [game_id] if game_id != "auto" else ["mtg", "cyberpunk"]
         best_detected: DetectedCard | None = None
         best_result: MatchResult | None = None
+        best_rotated = False
 
         for gid in games_to_try:
             adapter = self.registry.get(gid)
-            detected, extraction, _ = self.vision.analyze_frame(frame_bgr, adapter)
+            detected, extraction, was_rotated = self.vision.analyze_frame(frame_bgr, adapter)
             if detected is None or extraction is None:
                 continue
             res = self.matcher.match(gid, extraction, detected=detected)
@@ -265,9 +272,64 @@ class ScannerEngine:
             ):
                 best_detected = detected
                 best_result = res
+                best_rotated = was_rotated
             if res.decision == "auto_accept" and game_id != "auto":
                 break
-        return best_detected, best_result
+        return best_detected, best_result, best_rotated
+
+    @staticmethod
+    def _build_diagnostics(
+        detected: DetectedCard | None,
+        match_res: MatchResult | None,
+        was_rotated: bool,
+        crop_name: str | None = None,
+    ) -> dict:
+        ext = match_res.extraction if match_res is not None else None
+        return {
+            "game_id": match_res.game_id if match_res else None,
+            "decision": match_res.decision if match_res else "no_card",
+            "reason": match_res.reason if match_res else "no_card_detected",
+            "confidence": round(match_res.confidence, 4) if match_res else 0.0,
+            "crop_url": f"/api/scans/{crop_name}" if crop_name else None,
+            "geometry": (
+                {
+                    "aspect_ratio": round(detected.aspect_ratio, 3),
+                    "area_ratio": round(detected.area_ratio, 3),
+                    "sharpness": round(detected.sharpness, 1),
+                    "glare_pct": round(detected.glare_pct, 1),
+                    "rotated_180": was_rotated,
+                }
+                if detected is not None
+                else None
+            ),
+            "ocr": (
+                {
+                    "title_text": ext.title_text,
+                    "set_code": ext.set_code,
+                    "collector_number": ext.collector_number,
+                    "type_line": ext.type_line,
+                    "raw_lines": list(ext.raw_lines),
+                    "ocr_confidence": round(ext.ocr_confidence, 4),
+                    "metadata": dict(ext.metadata),
+                }
+                if ext is not None
+                else None
+            ),
+            "candidates": [
+                {
+                    "printing_id": c.card.printing_id,
+                    "name": c.card.name,
+                    "set_code": c.card.set_code,
+                    "collector_number": c.card.collector_number,
+                    "score": c.score,
+                    "name_score": c.name_score,
+                    "collector_bonus": c.collector_bonus,
+                    "visual_score": c.visual_score,
+                    "price_usd": c.card.price_usd,
+                }
+                for c in (match_res.candidates[:5] if match_res else [])
+            ],
+        }
 
     def _save_crop(self, image_bgr: np.ndarray, prefix: str) -> str:
         self.config.scans_dir.mkdir(parents=True, exist_ok=True)
@@ -305,7 +367,7 @@ class ScannerEngine:
             gid = game_id or self.active_game
             session_id = self.active_session_id
         sharpest, _ = select_sharpest_frame(frames)
-        detected, match_res = self._recognize_frame(sharpest, gid)
+        detected, match_res, was_rotated = self._recognize_frame(sharpest, gid)
 
         # Single fast micro-retry if blurry or low confidence — skip when frame is already sharp & only ambiguous
         should_retry = match_res is None or (
@@ -321,20 +383,26 @@ class ScannerEngine:
                 time.sleep(self.config.trigger.retry_delay_ms / 1000.0)
             retry_frame = self._safe_read_frame()
             if retry_frame is not None:
-                retry_det, retry_res = self._recognize_frame(retry_frame, gid)
+                retry_det, retry_res, retry_rot = self._recognize_frame(retry_frame, gid)
                 if retry_res is not None and (
                     match_res is None
                     or retry_res.decision == "auto_accept"
                     or retry_res.confidence > match_res.confidence
                 ):
-                    detected, match_res = retry_det, retry_res
+                    detected, match_res, was_rotated = retry_det, retry_res, retry_rot
 
         if detected is None or match_res is None:
-            return {"decision": "no_card", "reason": "no_card_detected"}
+            diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=None)
+            with self._lock:
+                self._last_diagnostics = diag
+            return {"decision": "no_card", "reason": "no_card_detected", "diagnostics": diag}
 
         if match_res.decision == "auto_accept" and match_res.matched_card is not None:
             card = match_res.matched_card
             crop_name = self._save_crop(detected.warped_bgr, "scan")
+            diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=crop_name)
+            with self._lock:
+                self._last_diagnostics = diag
             scan = self.collection_db.add_scan(
                 ScanRecord(
                     session_id=session_id,
@@ -357,12 +425,16 @@ class ScannerEngine:
                 "type": "scan_accepted",
                 "decision": "auto_accept",
                 "scan": scan.model_dump(),
+                "diagnostics": diag,
             }
             self._emit(payload)
             return payload
 
         # Low confidence / ambiguous -> Review Queue
         crop_name = self._save_crop(detected.warped_bgr, "review")
+        diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=crop_name)
+        with self._lock:
+            self._last_diagnostics = diag
         stack_idx: int | None = None
         if self.feeder is not None:
             stack_idx = self.feeder.acknowledge_scan("needs_review")
@@ -382,6 +454,7 @@ class ScannerEngine:
             "type": "scan_review",
             "decision": "needs_review",
             "review": review.model_dump(),
+            "diagnostics": diag,
         }
         self._emit(payload)
         return payload

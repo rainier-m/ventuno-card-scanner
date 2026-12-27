@@ -80,14 +80,14 @@ def test_motion_settle_triggers_once_and_ignores_stationary_card():
             fires += 1
     assert fires == 1, "Stationary card must trigger exactly once until removed or replaced"
 
-    # Remove card -> rearms trigger
+    # Remove card for >= empty_reset_ms (600ms) -> rearms trigger
     assert trigger.update(empty, has_card=False, timestamp_ms=6000.0) is False
-    assert trigger.update(empty, has_card=False, timestamp_ms=6200.0) is False
+    assert trigger.update(empty, has_card=False, timestamp_ms=6650.0) is False
 
     # Place card 2 and let it settle -> triggers once more
-    assert trigger.update(card2, has_card=True, timestamp_ms=6500.0) is False
-    assert trigger.update(card2, has_card=True, timestamp_ms=6950.0) is True
-    assert trigger.update(card2, has_card=True, timestamp_ms=7500.0) is False
+    assert trigger.update(card2, has_card=True, timestamp_ms=6800.0) is False
+    assert trigger.update(card2, has_card=True, timestamp_ms=7250.0) is True
+    assert trigger.update(card2, has_card=True, timestamp_ms=7800.0) is False
 
 
 class _StaticOcr:

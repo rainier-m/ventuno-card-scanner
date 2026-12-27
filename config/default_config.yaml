@@ -16,6 +16,7 @@ camera:
 
 trigger:
   settle_ms: 400
+  empty_reset_ms: 600
   motion_threshold: 8.0
   removal_diff_threshold: 18.0
   burst_frames: 3

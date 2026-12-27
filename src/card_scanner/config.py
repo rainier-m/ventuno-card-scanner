@@ -21,6 +21,7 @@ class CameraConfig(BaseModel):
 
 class TriggerConfig(BaseModel):
     settle_ms: int = Field(default=400, ge=50, le=5000)
+    empty_reset_ms: int = Field(default=600, ge=100, le=5000)
     motion_threshold: float = Field(default=8.0, ge=0.1, le=100.0)
     removal_diff_threshold: float = Field(default=18.0, ge=0.5, le=150.0)
     burst_frames: int = Field(default=3, ge=1, le=10)

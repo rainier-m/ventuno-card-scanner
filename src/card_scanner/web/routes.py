@@ -92,6 +92,17 @@ def build_router(
             "summary": summary,
             "pokewallet_configured": config.pokewallet_api_key is not None,
             "tailscale": ts.model_dump(),
+            "last_diagnostics": engine.get_last_diagnostics(),
+        }
+
+    @router.get("/api/diagnostics")
+    def get_diagnostics() -> dict:
+        return {
+            "last_scan": engine.get_last_diagnostics(),
+            "metrics": engine.get_metrics(),
+            "catalog_counts": engine.catalog_db.count_by_game(),
+            "recent_scans": [s.model_dump() for s in engine.collection_db.list_scans(limit=10)],
+            "pending_review": [r.model_dump() for r in engine.collection_db.list_review_items("pending")[:10]],
         }
 
     @router.post("/api/settings")

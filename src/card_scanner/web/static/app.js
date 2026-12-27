@@ -3,6 +3,7 @@
     activeGame: "mtg",
     activeSessionId: 1,
     lastScan: null,
+    lastDiagnostics: null,
     chimeEnabled: true,
   };
 
@@ -62,6 +63,24 @@
       if (btn.dataset.tab === "calibrate") loadCameraControls();
     });
   });
+
+  function renderDiagnostics(diag) {
+    if (!diag) return;
+    state.lastDiagnostics = diag;
+    const ocr = diag.ocr || {};
+    const geo = diag.geometry || {};
+    const cands = (diag.candidates || [])
+      .map((c, idx) => `  ${idx + 1}. ${c.name} (${(c.set_code || "").toUpperCase()} #${c.collector_number || "-"}) score=${Math.round((c.score || 0) * 100)}% [name=${Math.round((c.name_score || 0) * 100)}%, col=+${Math.round((c.collector_bonus || 0) * 100)}%${c.visual_score != null ? `, vis=${Math.round(c.visual_score * 100)}%` : ""}]`)
+      .join("\n");
+    const lines = [
+      `Decision: ${diag.decision} (${diag.reason}) · Confidence: ${Math.round((diag.confidence || 0) * 100)}%`,
+      `Geometry: sharp=${geo.sharpness ?? "-"} | glare=${geo.glare_pct ?? "-"}% | area=${geo.area_ratio ?? "-"} | aspect=${geo.aspect_ratio ?? "-"} | rot180=${geo.rotated_180 ? "yes" : "no"}`,
+      `OCR Title: ${ocr.title_text || "(none)"} | Set: ${ocr.set_code || "-"} | Collector #: ${ocr.collector_number || "-"}`,
+      `Raw OCR: ${(ocr.raw_lines || []).join(" | ") || "(empty)"}`,
+      `Top Candidates:\n${cands || "  (none)"}`,
+    ];
+    $("diag-box").textContent = lines.join("\n");
+  }
 
   function renderLastScan(scan) {
     state.lastScan = scan;
@@ -128,6 +147,10 @@
       tsBadge.textContent = ts.installed ? "Not Connected" : "Not Installed";
       tsBadge.className = "pill";
       tsCopy.classList.add("hidden");
+    }
+
+    if (data.last_diagnostics && !state.lastDiagnostics) {
+      renderDiagnostics(data.last_diagnostics);
     }
   }
 
@@ -338,12 +361,27 @@
     $("scan-now-btn").disabled = true;
     try {
       const res = await api("/api/scan/trigger", { method: "POST" });
+      if (res.diagnostics) renderDiagnostics(res.diagnostics);
       if (res.decision === "no_card") showToast("No 63x88mm card detected in frame");
       if (res.decision === "no_frame") showToast("Camera frame unavailable");
     } catch (err) {
       showToast("Scan error: " + err.message);
     } finally {
       $("scan-now-btn").disabled = false;
+    }
+  });
+
+  $("copy-diag-btn").addEventListener("click", async () => {
+    if (!state.lastDiagnostics) {
+      showToast("No scan diagnostics yet");
+      return;
+    }
+    const text = JSON.stringify(state.lastDiagnostics, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Copied scan diagnostics JSON");
+    } catch (_) {
+      showToast("Select and copy from the inspector box");
     }
   });
 
@@ -465,6 +503,7 @@
     };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
+      if (msg.diagnostics) renderDiagnostics(msg.diagnostics);
       if (msg.type === "scan_accepted" && msg.scan) {
         renderLastScan(msg.scan);
         prependRecent(`${msg.scan.name} (${(msg.scan.set_code || "").toUpperCase()})`, `${Math.round((msg.scan.confidence || 0) * 100)}%`, true);
