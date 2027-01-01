@@ -157,6 +157,11 @@ def test_guided_framing_ui_elements_present():
     assert 'id="col-dedup-btn"' in html
     assert 'id="col-clear-older-btn"' in html
     assert 'id="col-sort"' in html
+    css = Path("src/card_scanner/web/static/styles.css").read_text(encoding="utf-8")
+    assert "width: 94%;" in css
+    assert "min-width: 800px;" in css
+    assert "grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);" in css
+    assert "table-layout: fixed;" in css
 
 
 def test_collection_bulk_delete_deduplicate_clear_older_and_bulk_binder(tmp_path: Path):
