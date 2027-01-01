@@ -147,6 +147,8 @@ def test_guided_framing_ui_elements_present():
     assert 'id="frame-card-btn"' in html
     assert 'id="proceed-scan-btn"' in html
     assert 'id="staged-panel"' in html
+    assert 'id="scan-busy-overlay"' in html
     assert 'id="auto-scan-toggle" />' in html  # unchecked by default
     assert "/api/scan/frame" in js
     assert "/process" in js
+    assert "setScanBusy" in js

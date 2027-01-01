@@ -60,6 +60,10 @@
           </div>
           <div class="video-wrap">
             <img id="mjpeg-feed" src="/stream/mjpeg" alt="Live webcam feed" />
+            <div id="scan-busy-overlay" class="scan-busy-overlay hidden" role="status" aria-live="polite">
+              <span class="spinner" aria-hidden="true"></span>
+              <span id="scan-busy-text">Scanning card...</span>
+            </div>
           </div>
           <div class="action-row">
             <button id="frame-card-btn" class="btn btn-primary btn-lg">1. Frame Card</button>

@@ -9,6 +9,7 @@
     lastScan: null,
     lastReview: null,
     stagedFrame: null,
+    isBusy: false,
     reassignScan: null,
     activeBinderItem: null,
     lastDiagnostics: null,
@@ -282,7 +283,9 @@
       renderStagedFrame(null);
     }
 
-    if (m.trigger_state === "staged" || state.stagedFrame) {
+    if (state.isBusy) {
+      // Keep active scanning status visible until the request finishes
+    } else if (m.trigger_state === "staged" || state.stagedFrame) {
       $("metric-card").textContent = "Framed — Ready to Process";
       $("metric-card").className = "pill ok";
     } else if (m.trigger_state === "locked") {
@@ -899,9 +902,47 @@
     state.chimeEnabled = e.target.checked;
   });
 
+  function setScanBusy(busy, message = "Scanning card...", activeBtn = null, activeLabel = null) {
+    state.isBusy = Boolean(busy);
+    const busyOverlay = $("scan-busy-overlay");
+    const busyText = $("scan-busy-text");
+    if (busyOverlay) busyOverlay.classList.toggle("hidden", !state.isBusy);
+    if (busyText && message) busyText.textContent = message;
+
+    const btnIds = [
+      "frame-card-btn",
+      "scan-now-btn",
+      "proceed-scan-btn",
+      "reframe-btn",
+      "rotate-staged-btn",
+      "cancel-staged-btn",
+    ];
+    btnIds.forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      if (state.isBusy) {
+        if (!el.dataset.origLabel) el.dataset.origLabel = el.textContent;
+        el.disabled = true;
+      } else {
+        el.disabled = false;
+        if (el.dataset.origLabel) {
+          el.textContent = el.dataset.origLabel;
+          delete el.dataset.origLabel;
+        }
+      }
+    });
+    if (state.isBusy && activeBtn && activeLabel) {
+      activeBtn.textContent = activeLabel;
+    }
+    if (state.isBusy && $("metric-card")) {
+      $("metric-card").textContent = message;
+      $("metric-card").className = "pill warn";
+    }
+  }
+
   async function runFrameCard() {
-    const btn = $("frame-card-btn");
-    btn.disabled = true;
+    if (state.isBusy) return;
+    setScanBusy(true, "Capturing & framing card...", $("frame-card-btn"), "Framing...");
     try {
       const res = await api("/api/scan/frame", { method: "POST" });
       if (!res.framed) {
@@ -913,15 +954,13 @@
     } catch (err) {
       showToast("Frame error: " + err.message);
     } finally {
-      btn.disabled = false;
+      setScanBusy(false);
     }
   }
 
   async function runProceedStagedScan() {
-    if (!state.stagedFrame) return;
-    const btn = $("proceed-scan-btn");
-    btn.disabled = true;
-    btn.textContent = "Scanning...";
+    if (state.isBusy || !state.stagedFrame) return;
+    setScanBusy(true, "Scanning & reading card (OCR)...", $("proceed-scan-btn"), "Scanning...");
     try {
       const res = await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}/process`, {
         method: "POST",
@@ -932,9 +971,11 @@
         renderLastScan(res.scan);
         updateStepIndicator(3);
         hydrateLatestScan();
+        showToast(`Scanned: ${res.scan.name}`);
       } else if (res.decision === "needs_review" && res.review) {
         renderLastReview(res.review);
         updateStepIndicator(3);
+        showToast("Scan needs quick confirmation");
       } else if (res.decision === "no_card") {
         showToast("No card could be read from framed capture");
       }
@@ -942,8 +983,7 @@
     } catch (err) {
       showToast("Process error: " + err.message);
     } finally {
-      btn.disabled = false;
-      btn.textContent = "2. Proceed to Scan";
+      setScanBusy(false);
     }
   }
 
@@ -952,15 +992,20 @@
   $("proceed-scan-btn").addEventListener("click", runProceedStagedScan);
 
   $("rotate-staged-btn").addEventListener("click", async () => {
-    if (!state.stagedFrame) return;
-    const updated = await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}/rotate`, {
-      method: "POST",
-    });
-    renderStagedFrame(updated);
+    if (state.isBusy || !state.stagedFrame) return;
+    setScanBusy(true, "Rotating preview...", $("rotate-staged-btn"), "Rotating...");
+    try {
+      const updated = await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}/rotate`, {
+        method: "POST",
+      });
+      renderStagedFrame(updated);
+    } finally {
+      setScanBusy(false);
+    }
   });
 
   $("cancel-staged-btn").addEventListener("click", async () => {
-    if (!state.stagedFrame) return;
+    if (state.isBusy || !state.stagedFrame) return;
     await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}`, { method: "DELETE" });
     renderStagedFrame(null);
     updateStepIndicator(1);
@@ -972,7 +1017,8 @@
   });
 
   $("scan-now-btn").addEventListener("click", async () => {
-    $("scan-now-btn").disabled = true;
+    if (state.isBusy) return;
+    setScanBusy(true, "Scanning & reading card (OCR)...", $("scan-now-btn"), "Scanning...");
     try {
       const res = await api("/api/scan/trigger", { method: "POST" });
       renderStagedFrame(null);
@@ -981,9 +1027,11 @@
         renderLastScan(res.scan);
         updateStepIndicator(3);
         hydrateLatestScan();
+        showToast(`Scanned: ${res.scan.name}`);
       } else if (res.decision === "needs_review" && res.review) {
         renderLastReview(res.review);
         updateStepIndicator(3);
+        showToast("Scan needs quick confirmation");
       }
       if (res.decision === "no_card") showToast("No 63x88mm card detected in frame");
       if (res.decision === "no_frame") showToast("Camera frame unavailable");
@@ -991,7 +1039,7 @@
     } catch (err) {
       showToast("Scan error: " + err.message);
     } finally {
-      $("scan-now-btn").disabled = false;
+      setScanBusy(false);
     }
   });
 
@@ -1467,7 +1515,7 @@
   window.addEventListener("keydown", (e) => {
     const tag = document.activeElement ? document.activeElement.tagName : "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (state.activeTab !== "scan") return;
+    if (state.activeTab !== "scan" || state.isBusy) return;
     if (e.code === "Space") {
       e.preventDefault();
       if (state.stagedFrame) {
