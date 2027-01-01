@@ -399,6 +399,20 @@
       }
     }
 
+    const leds = data.leds;
+    if (leds && $("led-badge")) {
+      if (leds.connected) {
+        $("led-badge").textContent = `Connected (${leds.state})`;
+        $("led-badge").className = "pill ok";
+      } else if (leds.enabled) {
+        $("led-badge").textContent = `Standby (${leds.state})`;
+        $("led-badge").className = "pill";
+      } else {
+        $("led-badge").textContent = "Disabled";
+        $("led-badge").className = "pill";
+      }
+    }
+
     if (data.last_diagnostics) {
       const diagKey = `${data.last_diagnostics.crop_url || ""}|${data.last_diagnostics.decision}|${data.last_diagnostics.confidence}`;
       if (diagKey !== state.lastDiagKey) {
@@ -2005,6 +2019,27 @@
     } catch (err) {
       showToast("Prune failed: " + err.message);
     }
+  });
+
+  document.querySelectorAll("[data-led-test]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const action = btn.dataset.ledTest;
+      try {
+        const res = await api("/api/hardware/leds/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        showToast(
+          res.ok
+            ? `Ventuno LED test sent: ${action}`
+            : `LED command queued (${action}) — flash sketch & ensure arduino-router is running on Ventuno Q`
+        );
+        refreshStatus();
+      } catch (err) {
+        showToast("LED test failed: " + err.message);
+      }
+    });
   });
 
   $("ts-copy-btn").addEventListener("click", async () => {

@@ -30,3 +30,8 @@ matching:
   lazy_thumb_cache: true
   max_thumb_candidates: 15
   thumb_timeout_s: 3.0
+
+leds:
+  enabled: true
+  socket_path: "/var/run/arduino-router.sock"
+  result_hold_s: 6.0

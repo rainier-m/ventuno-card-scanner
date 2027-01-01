@@ -447,6 +447,21 @@
             <button id="prune-scans-btn" class="btn btn-danger btn-sm">Prune Old Local Scan Images</button>
           </div>
         </div>
+
+        <div class="card-panel">
+          <div class="panel-header">
+            <h2>Ventuno Q Onboard LED Panel</h2>
+            <span class="pill" id="led-badge">Standby</span>
+          </div>
+          <p id="led-info" class="subtle">Flashes the 8×13 blue matrix + corner brackets on Frame Card, fills progressively during scan processing, then lights all 4 RGB LEDs Green (matched) or Orange (needs review). Flash once via <code>./scripts/flash_ventuno_leds.sh</code>.</p>
+          <div class="action-row">
+            <button class="btn btn-sm" data-led-test="frame_flash">Flash + Corners</button>
+            <button class="btn btn-sm" data-led-test="progress">Fill Progress</button>
+            <button class="btn btn-sm btn-primary" data-led-test="success">Matched (Green)</button>
+            <button class="btn btn-sm" data-led-test="review">Review (Orange)</button>
+            <button class="btn btn-sm" data-led-test="idle">Off</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>

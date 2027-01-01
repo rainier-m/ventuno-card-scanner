@@ -20,6 +20,7 @@ from card_scanner.calibration.benchmark import (
 from card_scanner.camera.base import CameraSource
 from card_scanner.catalogs.registry import CatalogRegistry
 from card_scanner.config import AppConfig
+from card_scanner.hardware.ventuno_leds import VentunoLedController
 from card_scanner.matching.matcher import CardMatcher
 from card_scanner.models import CardRecord, MatchResult, ReviewItem, ScanRecord
 from card_scanner.storage.catalog_db import CatalogDB
@@ -64,6 +65,7 @@ class ScannerEngine:
         vision: VisionPipeline,
         matcher: CardMatcher,
         feeder: FeederController | None = None,
+        leds: VentunoLedController | None = None,
     ) -> None:
         self.config = config
         self.camera = camera
@@ -73,6 +75,11 @@ class ScannerEngine:
         self.vision = vision
         self.matcher = matcher
         self.feeder = feeder
+        self.leds = leds or VentunoLedController(
+            enabled=config.leds.enabled,
+            socket_path=config.leds.socket_path,
+            result_hold_s=config.leds.result_hold_s,
+        )
 
         self.active_game: str = config.active_game
         self.auto_scan: bool = config.auto_scan
@@ -200,6 +207,8 @@ class ScannerEngine:
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=3.0)
+        self.leds.set_idle()
+        self.leds.close()
         with self._camera_lock:
             self.camera.close()
 
@@ -497,6 +506,7 @@ class ScannerEngine:
         )
         with self._lock:
             self._staged = staged
+        self.leds.flash_frame_corners()
         return self._serialize_staged(staged)
 
     def get_staged_preview_jpeg(
@@ -557,7 +567,8 @@ class ScannerEngine:
             if stage_id is not None and self._staged.stage_id != stage_id:
                 return False
             self._staged = None
-            return True
+        self.leds.set_idle()
+        return True
 
     def _recognize_warped(
         self,
@@ -627,25 +638,34 @@ class ScannerEngine:
             session_id = self.active_session_id
             self._staged = None
 
-        detected, match_res, was_rotated = self._recognize_warped(
-            staged.detected,
-            gid,
-            initial_rotated=(staged.rotation_deg == 180),
-        )
-        with self._lock:
-            self.trigger.mark_scanned(
-                staged.raw_frame,
-                card_crop=detected.warped_bgr,
-                card_contour=detected.contour,
+        self.leds.start_processing()
+        try:
+            self.leds.advance_progress(25)
+            detected, match_res, was_rotated = self._recognize_warped(
+                staged.detected,
+                gid,
+                initial_rotated=(staged.rotation_deg == 180),
             )
-        return self._commit_scan_result(
-            session_id=session_id,
-            detected=detected,
-            match_res=match_res,
-            was_rotated=was_rotated,
-            best_raw_frame=staged.raw_frame,
-            burst_used=staged.burst_frames_used,
-        )
+            self.leds.advance_progress(85)
+            with self._lock:
+                self.trigger.mark_scanned(
+                    staged.raw_frame,
+                    card_crop=detected.warped_bgr,
+                    card_contour=detected.contour,
+                )
+            result = self._commit_scan_result(
+                session_id=session_id,
+                detected=detected,
+                match_res=match_res,
+                was_rotated=was_rotated,
+                best_raw_frame=staged.raw_frame,
+                burst_used=staged.burst_frames_used,
+            )
+            self.leds.show_result(str(result.get("decision") or "idle"))
+            return result
+        except Exception:
+            self.leds.set_idle()
+            raise
 
     def _recognize_frame(
         self, frame_bgr: np.ndarray, game_id: str
@@ -997,42 +1017,52 @@ class ScannerEngine:
         with self._lock:
             gid = game_id or self.active_game
             session_id = self.active_session_id
-        sharpest, _, burst_used = select_and_denoise_burst(frames)
-        best_raw_frame = sharpest
-        detected, match_res, was_rotated = self._recognize_frame(sharpest, gid)
+        self.leds.start_processing()
+        try:
+            sharpest, _, burst_used = select_and_denoise_burst(frames)
+            best_raw_frame = sharpest
+            self.leds.advance_progress(25)
+            detected, match_res, was_rotated = self._recognize_frame(sharpest, gid)
+            self.leds.advance_progress(72)
 
-        # Single fast micro-retry if blurry or low confidence — skip when frame is already sharp & only ambiguous
-        should_retry = match_res is None or (
-            match_res.decision == "needs_review"
-            and not (
-                match_res.reason == "ambiguous_printing"
-                and detected is not None
-                and detected.sharpness >= self.config.matching.min_sharpness
+            # Single fast micro-retry if blurry or low confidence — skip when frame is already sharp & only ambiguous
+            should_retry = match_res is None or (
+                match_res.decision == "needs_review"
+                and not (
+                    match_res.reason == "ambiguous_printing"
+                    and detected is not None
+                    and detected.sharpness >= self.config.matching.min_sharpness
+                )
             )
-        )
-        if should_retry:
-            if self.config.trigger.retry_delay_ms > 0:
-                time.sleep(self.config.trigger.retry_delay_ms / 1000.0)
-            retry_frame = self._safe_read_frame()
-            if retry_frame is not None:
-                retry_det, retry_res, retry_rot = self._recognize_frame(retry_frame, gid)
-                if retry_res is not None and (
-                    match_res is None
-                    or retry_res.decision == "auto_accept"
-                    or retry_res.confidence > match_res.confidence
-                ):
-                    detected, match_res, was_rotated = retry_det, retry_res, retry_rot
-                    best_raw_frame = retry_frame
-                    burst_used = 1
+            if should_retry:
+                if self.config.trigger.retry_delay_ms > 0:
+                    time.sleep(self.config.trigger.retry_delay_ms / 1000.0)
+                retry_frame = self._safe_read_frame()
+                if retry_frame is not None:
+                    retry_det, retry_res, retry_rot = self._recognize_frame(retry_frame, gid)
+                    if retry_res is not None and (
+                        match_res is None
+                        or retry_res.decision == "auto_accept"
+                        or retry_res.confidence > match_res.confidence
+                    ):
+                        detected, match_res, was_rotated = retry_det, retry_res, retry_rot
+                        best_raw_frame = retry_frame
+                        burst_used = 1
 
-        return self._commit_scan_result(
-            session_id=session_id,
-            detected=detected,
-            match_res=match_res,
-            was_rotated=was_rotated,
-            best_raw_frame=best_raw_frame,
-            burst_used=burst_used,
-        )
+            self.leds.advance_progress(90)
+            result = self._commit_scan_result(
+                session_id=session_id,
+                detected=detected,
+                match_res=match_res,
+                was_rotated=was_rotated,
+                best_raw_frame=best_raw_frame,
+                burst_used=burst_used,
+            )
+            self.leds.show_result(str(result.get("decision") or "idle"))
+            return result
+        except Exception:
+            self.leds.set_idle()
+            raise
 
     def _commit_scan_result(
         self,
