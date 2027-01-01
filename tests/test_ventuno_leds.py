@@ -200,8 +200,10 @@ def test_ventuno_firmware_sketch_and_ui_hooks_exist():
         'Bridge.provide("led_progress"',
         'Bridge.provide("led_result"',
         'Bridge.provide("led_idle"',
+        "setAllRgbSolid",
     ):
         assert token in sketch
+    assert "updateRgbSoftwarePwm" not in sketch
     assert Path("scripts/flash_ventuno_leds.sh").exists()
 
     html = Path("src/card_scanner/web/static/index.html").read_text(encoding="utf-8")
