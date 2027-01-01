@@ -243,7 +243,9 @@
         <div class="bulk-bar" id="col-bulk-bar">
           <span class="pill" id="col-selected-pill">0 selected</span>
           <button id="col-bulk-del-btn" class="btn btn-danger btn-sm" disabled>Delete Selected</button>
-          <button id="col-bulk-binder-btn" class="btn btn-sm" disabled>+ Add Selected to Binder</button>
+          <select id="col-binder-select" aria-label="Target Binder for Collection"></select>
+          <button id="col-bulk-binder-btn" class="btn btn-primary btn-sm" disabled>+ Add Selected to Binder</button>
+          <button id="col-new-binder-btn" class="btn btn-sm" title="Create a new binder">+ New</button>
           <span style="flex:1;"></span>
           <button id="col-dedup-btn" class="btn btn-sm" title="Keep only the newest scan of each duplicate card+finish">Remove Duplicates</button>
           <button id="col-clear-older-btn" class="btn btn-danger btn-sm" title="Remove all scans from before today">Clear Older Than Today</button>

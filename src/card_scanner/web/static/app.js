@@ -517,7 +517,7 @@
       localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
     }
 
-    ["last-binder-select", "last-review-binder-select", "binder-select"].forEach((selId) => {
+    ["last-binder-select", "last-review-binder-select", "col-binder-select", "binder-select"].forEach((selId) => {
       const sel = $(selId);
       if (!sel) return;
       sel.innerHTML = "";
@@ -1275,7 +1275,7 @@
   function syncActiveBinderId(bid) {
     state.activeBinderId = Number(bid);
     localStorage.setItem("ventuno_active_binder_id", String(state.activeBinderId));
-    ["last-binder-select", "last-review-binder-select", "binder-select"].forEach((selId) => {
+    ["last-binder-select", "last-review-binder-select", "col-binder-select", "binder-select"].forEach((selId) => {
       if ($(selId)) $(selId).value = String(state.activeBinderId);
     });
     updateBinderExportLinks();
@@ -1283,6 +1283,8 @@
 
   $("last-binder-select").addEventListener("change", (e) => syncActiveBinderId(e.target.value));
   $("last-review-binder-select").addEventListener("change", (e) => syncActiveBinderId(e.target.value));
+  $("col-binder-select").addEventListener("change", (e) => syncActiveBinderId(e.target.value));
+  $("col-new-binder-btn").addEventListener("click", promptCreateBinder);
 
   $("last-add-binder-btn").addEventListener("click", async () => {
     if (!state.lastScan) return;
@@ -1502,16 +1504,20 @@
   $("col-bulk-binder-btn").addEventListener("click", async () => {
     const ids = [...state.selectedScanIds];
     if (!ids.length) return;
-    if (!state.activeBinderId) await loadBinders(false);
-    if (!state.activeBinderId) return;
+    const chosenId = $("col-binder-select") && $("col-binder-select").value
+      ? Number($("col-binder-select").value)
+      : state.activeBinderId;
+    if (!chosenId) await loadBinders(false);
+    const targetBinderId = chosenId || state.activeBinderId;
+    if (!targetBinderId) return;
     try {
       const res = await api("/api/collection/bulk-add-binder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids, binder_id: state.activeBinderId }),
+        body: JSON.stringify({ ids, binder_id: targetBinderId }),
       });
       state.selectedScanIds.clear();
-      showToast(`Added ${res.added} scans to "${res.binder ? res.binder.name : "Binder"}"`);
+      showToast(`Added ${res.added} scan${res.added === 1 ? "" : "s"} to "${res.binder ? res.binder.name : "Binder"}"`);
       await loadBinders(false);
       await loadCollection();
       await refreshStatus();

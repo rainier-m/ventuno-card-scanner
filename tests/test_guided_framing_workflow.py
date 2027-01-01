@@ -154,6 +154,8 @@ def test_guided_framing_ui_elements_present():
     assert "setScanBusy" in js
     assert 'id="col-select-all"' in html
     assert 'id="col-bulk-del-btn"' in html
+    assert 'id="col-binder-select"' in html
+    assert 'id="col-new-binder-btn"' in html
     assert 'id="col-dedup-btn"' in html
     assert 'id="col-clear-older-btn"' in html
     assert 'id="col-sort"' in html
