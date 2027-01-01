@@ -1,11 +1,12 @@
 [Unit]
 Description=Ventuno Q Multi-TCG Card Scanner Web Portal
-After=network-online.target tailscaled.service
+After=network-online.target tailscaled.service arduino-router.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=arduino
+SupplementaryGroups=video arduino-router
 WorkingDirectory=/home/arduino/ventuno-card-scanner
 Environment=PYTHONUNBUFFERED=1
 # Use --tailscale-only (127.0.0.1) for tailnet-only access via `tailscale serve`,

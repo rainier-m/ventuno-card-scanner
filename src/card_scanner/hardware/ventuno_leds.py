@@ -63,11 +63,16 @@ class _UnixRouterTransport:
         self._sock: socket.socket | None = None
         self._bridge_obj: Any = None
         self._mode = "unavailable"
+        self._last_error: str | None = None
         self._last_probe = 0.0
 
     @property
     def mode(self) -> str:
         return self._mode
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
 
     def _try_connect(self) -> bool:
         # 1. Prefer official arduino-router-bridge package if installed on Ventuno Q
@@ -98,6 +103,7 @@ class _UnixRouterTransport:
         sock_file = Path(self.socket_path)
         if not sock_file.exists():
             self._mode = "unavailable"
+            self._last_error = f"Socket not found: {self.socket_path}"
             return False
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -105,8 +111,18 @@ class _UnixRouterTransport:
             s.connect(self.socket_path)
             self._sock = s
             self._mode = "unix_socket"
+            self._last_error = None
             return True
+        except PermissionError as exc:
+            self._last_error = (
+                f"Permission denied on {self.socket_path} — run: "
+                "sudo usermod -aG arduino-router $USER && sudo systemctl restart ventuno-scanner.service"
+            )
+            logger.warning("%s (%s)", self._last_error, exc)
+            self._mode = "unavailable"
+            return False
         except OSError as exc:
+            self._last_error = str(exc)
             logger.debug("arduino-router socket %s unavailable: %s", self.socket_path, exc)
             self._mode = "unavailable"
             return False
@@ -341,6 +357,7 @@ class VentunoLedController:
                 "state": self._state,
                 "progress_pct": self._progress_pct,
                 "avg_process_ms": int(round(self._avg_process_ms)),
+                "last_error": self._unix_transport.last_error if self._unix_transport is not None else None,
             }
 
     def close(self) -> None:

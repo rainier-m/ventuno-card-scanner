@@ -405,11 +405,14 @@
         $("led-badge").textContent = `Connected (${leds.state})`;
         $("led-badge").className = "pill ok";
       } else if (leds.enabled) {
-        $("led-badge").textContent = `Standby (${leds.state})`;
-        $("led-badge").className = "pill";
+        $("led-badge").textContent = leds.last_error ? "Permission / Bridge Error" : `Standby (${leds.state})`;
+        $("led-badge").className = leds.last_error ? "pill warn" : "pill";
       } else {
         $("led-badge").textContent = "Disabled";
         $("led-badge").className = "pill";
+      }
+      if ($("led-info") && leds.last_error) {
+        $("led-info").textContent = leds.last_error;
       }
     }
 

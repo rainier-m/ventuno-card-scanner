@@ -28,7 +28,13 @@ arduino-cli compile --fqbn "${FQBN}" "${SKETCH_DIR}"
 echo "=== Uploading to Ventuno Q STM32 MCU ==="
 arduino-cli upload --fqbn "${FQBN}" "${SKETCH_DIR}"
 
-echo "=== Verifying arduino-router service ==="
+echo "=== Verifying arduino-router service & socket group access ==="
+if getent group arduino-router >/dev/null 2>&1; then
+  if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx "arduino-router"; then
+    echo "Adding ${USER} to 'arduino-router' group for /var/run/arduino-router.sock access..."
+    sudo usermod -aG arduino-router "${USER}"
+  fi
+fi
 if systemctl is-active --quiet arduino-router 2>/dev/null; then
   echo "arduino-router is active and running."
 else
