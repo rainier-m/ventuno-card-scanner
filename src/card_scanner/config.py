@@ -37,6 +37,12 @@ class MatchingConfig(BaseModel):
     thumb_timeout_s: float = Field(default=3.0, ge=0.2, le=30.0)
 
 
+class VentunoLedConfig(BaseModel):
+    enabled: bool = True
+    socket_path: str = "/var/run/arduino-router.sock"
+    result_hold_s: float = Field(default=6.0, ge=0.0, le=60.0)
+
+
 class AppConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = Field(default=8000, ge=1, le=65535)
@@ -50,6 +56,7 @@ class AppConfig(BaseModel):
     camera: CameraConfig = Field(default_factory=CameraConfig)
     trigger: TriggerConfig = Field(default_factory=TriggerConfig)
     matching: MatchingConfig = Field(default_factory=MatchingConfig)
+    leds: VentunoLedConfig = Field(default_factory=VentunoLedConfig)
 
     @property
     def catalog_db_path(self) -> Path:

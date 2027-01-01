@@ -119,6 +119,11 @@ class CameraControlUpdate(BaseModel):
     value: int
 
 
+class LedTestBody(BaseModel):
+    action: Literal["frame_flash", "progress", "success", "review", "idle"]
+    progress_pct: int = Field(default=65, ge=0, le=100)
+
+
 class CatalogSyncBody(BaseModel):
     game_id: str
 
@@ -191,6 +196,7 @@ def build_router(
             "latest_pending_review": latest_review,
             "staged_frame": engine.get_staged_info(),
             "scans_storage": engine.get_scans_storage_stats(),
+            "leds": engine.leds.get_status(),
         }
 
     @router.get("/api/diagnostics")
@@ -771,6 +777,22 @@ def build_router(
         res = engine.prune_scan_images()
         res["scans_storage"] = engine.get_scans_storage_stats()
         return res
+
+    @router.post("/api/hardware/leds/test")
+    def test_ventuno_leds(body: LedTestBody) -> dict:
+        if body.action == "frame_flash":
+            ok = engine.leds.flash_frame_corners()
+        elif body.action == "progress":
+            engine.leds.start_processing(estimated_ms=1200.0)
+            engine.leds.advance_progress(body.progress_pct)
+            ok = engine.leds.get_status()["connected"]
+        elif body.action == "success":
+            ok = engine.leds.show_result("auto_accept")
+        elif body.action == "review":
+            ok = engine.leds.show_result("needs_review")
+        else:
+            ok = engine.leds.set_idle()
+        return {"ok": ok, "action": body.action, "leds": engine.leds.get_status()}
 
     @router.get("/api/scans/{filename}")
     def get_scan_image(filename: str) -> FileResponse:
