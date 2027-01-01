@@ -162,7 +162,7 @@ def test_mtg_adapter_parse_ocr_extracts_title_set_and_collector():
 
 def test_cyberpunk_adapter_seed_load_and_csv_import(tmp_data_dir: Path, tmp_path: Path):
     db = CatalogDB(tmp_data_dir / "catalog.db")
-    adapter = CyberpunkAdapter(seed_path=Path("data/seeds/cyberpunk_wnc_seed.json"))
+    adapter = CyberpunkAdapter(seed_path=Path("data/seeds/cyberpunk_wnc_seed.json"), use_official_api=False)
     count = adapter.sync(db)
     assert count >= 30
     assert len(db.search_by_name("cyberpunk", "Jackie Welles")) == 1
@@ -179,6 +179,123 @@ def test_cyberpunk_adapter_seed_load_and_csv_import(tmp_data_dir: Path, tmp_path
     skippy = db.get_card("cyberpunk", "prm-wnc-001")
     assert skippy is not None
     assert skippy.price_usd == pytest.approx(12.50)
+
+
+def test_cyberpunk_official_netdeck_sync_and_roi_parsing_retail_vs_beta(tmp_data_dir: Path):
+    from card_scanner.matching.matcher import CardMatcher
+    from card_scanner.matching.thumb_cache import ThumbnailCache
+
+    payload = {
+        "total": 1,
+        "limit": 100,
+        "offset": 0,
+        "items": [
+            {
+                "id": "oracle-johnny-nsf",
+                "display_name": "Johnny Silverhand: Never Stop Fighting",
+                "slug": "johnny-silverhand-never-stop-fighting",
+                "card_type": "Unit",
+                "color": "Red",
+                "print_number": "011",
+                "printings": [
+                    {
+                        "id": "14ab188f-retail-011",
+                        "collector_number": "011",
+                        "language": "en",
+                        "rarity": "Epic",
+                        "artist": "Łukasz Poller",
+                        "set": {"code": "welcometonightcityretail", "name": "Welcome to Night City — Retail"},
+                    },
+                    {
+                        "id": "975957a0-beta-011",
+                        "collector_number": "β011",
+                        "language": "en",
+                        "rarity": "Epic",
+                        "artist": "Łukasz Poller",
+                        "set": {"code": "welcometonightcitybeta", "name": "Welcome to Night City — Beta"},
+                    },
+                    {
+                        "id": "41e87b8f-iconic-159",
+                        "collector_number": "159",
+                        "language": "en",
+                        "rarity": "Iconic Other",
+                        "artist": "Atomhawk",
+                        "set": {"code": "welcometonightcityretail", "name": "Welcome to Night City — Retail"},
+                    },
+                    {
+                        "id": "5fcbe583-fr-011",
+                        "collector_number": "011",
+                        "language": "fr",
+                        "rarity": "Epic",
+                        "set": {"code": "welcometonightcityretail-fr", "name": "Welcome to Night City — FR"},
+                    },
+                ],
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    db = CatalogDB(tmp_data_dir / "catalog.db")
+    adapter = CyberpunkAdapter()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        count = adapter.sync(db, client=client)
+
+    # Skips FR printing, keeps 3 EN printings with permanent image URLs
+    assert count == 3
+    retail = db.get_card("cyberpunk", "14ab188f-retail-011")
+    assert retail is not None
+    assert retail.set_code == "MS01-WNC"
+    assert retail.colors == ["R"]
+    assert retail.image_uri == (
+        "https://api.netdeck.gg/api/cards/cyberpunk/"
+        "johnny-silverhand-never-stop-fighting/image?printing=14ab188f-retail-011"
+    )
+
+    # Real webcam OCR output with UNIT badge, subtitle, and MSOI-WNCI glitch -> matches Retail #011!
+    ext_retail = adapter.parse_ocr_lines(
+        lines=["UNIT", "06", "JOHNNY SILVERHAND", "NEVER STOP FIGHTING", "MSOI-WNCI"],
+        roi_texts={
+            "type_line": "UNIT",
+            "legend_title": "",
+            "title": "JOHNNY SILVERHAND\nNEVER STOP FIGHTING",
+            "side_set": "MSOI-WNCI",
+            "corner_num": "011",
+        },
+    )
+    assert ext_retail.title_text == "JOHNNY SILVERHAND: NEVER STOP FIGHTING"
+    assert ext_retail.set_code == "MS01-WNC"
+    assert ext_retail.collector_number == "011"
+    assert ext_retail.type_line == "Unit"
+    assert ext_retail.metadata["is_beta"] is False
+
+    matcher = CardMatcher(db, ThumbnailCache(tmp_data_dir / "thumbs", db, enabled=False))
+    res_retail = matcher.match("cyberpunk", ext_retail)
+    assert res_retail.decision == "auto_accept"
+    assert res_retail.matched_card is not None
+    assert res_retail.matched_card.printing_id == "14ab188f-retail-011"
+    assert res_retail.confidence == pytest.approx(1.0)
+
+    # Beta corner "B011" + no-space subtitle "NEVERSTOPFIGHTING" -> matches Beta #β011!
+    ext_beta = adapter.parse_ocr_lines(
+        lines=["UNIT", "JOHNNY SILVERHAND", "NEVERSTOPFIGHTING", "MSO1-WNC[A]", "B011"],
+        roi_texts={
+            "type_line": "UNIT",
+            "title": "JOHNNY SILVERHAND\nNEVERSTOPFIGHTING\nMERC",
+            "side_set": "MSO1-WNC[A]",
+            "corner_num": "01-WNC[A]\nB011",
+        },
+    )
+    assert ext_beta.title_text == "JOHNNY SILVERHAND: NEVERSTOPFIGHTING"
+    assert ext_beta.set_code == "MS01-WNC"
+    assert ext_beta.collector_number == "011"
+    assert ext_beta.metadata["is_beta"] is True
+
+    res_beta = matcher.match("cyberpunk", ext_beta)
+    assert res_beta.decision == "auto_accept"
+    assert res_beta.matched_card is not None
+    assert res_beta.matched_card.printing_id == "975957a0-beta-011"
 
 
 def test_cyberpunk_adapter_ocr_normalizes_beta_prefix_and_serials():

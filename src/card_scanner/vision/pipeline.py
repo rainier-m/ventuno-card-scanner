@@ -29,7 +29,19 @@ class VisionPipeline:
         y1 = max(0, min(h - 1, int(round(box.y1 * h))))
         x2 = max(x1 + 1, min(w, int(round(box.x2 * w))))
         y2 = max(y1 + 1, min(h, int(round(box.y2 * h))))
-        return image_bgr[y1:y2, x1:x2]
+        crop = image_bgr[y1:y2, x1:x2]
+        rot = float(getattr(box, "rotation_deg", 0.0) or 0.0)
+        if rot == -90.0 or rot == 270.0:
+            return cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        if rot == 90.0 or rot == -270.0:
+            return cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE)
+        if rot == 180.0 or rot == -180.0:
+            return cv2.rotate(crop, cv2.ROTATE_180)
+        if rot != 0.0:
+            ch, cw = crop.shape[:2]
+            mat = cv2.getRotationMatrix2D((cw / 2.0, ch / 2.0), rot, 1.0)
+            return cv2.warpAffine(crop, mat, (cw, ch), borderValue=(255, 255, 255))
+        return crop
 
     def _run_ocr_on_card(
         self,
@@ -54,11 +66,12 @@ class VisionPipeline:
                 crop = self.crop_roi(enhanced, box)
                 pairs = self.ocr_backend.extract_lines(crop)
                 texts = [t for t, _ in pairs]
-                roi_texts[box.name] = " ".join(texts).strip()
+                sep = "\n" if adapter.game_id == "cyberpunk" else " "
+                roi_texts[box.name] = sep.join(texts).strip()
                 all_lines.extend(texts)
                 confidences.extend(c for _, c in pairs)
 
-            roi_title_found = bool(roi_texts.get("title"))
+            roi_title_found = bool(roi_texts.get("title") or roi_texts.get("legend_title"))
             if not roi_title_found and allow_full_fallback:
                 full_pairs = self.ocr_backend.extract_lines(enhanced)
                 for text, conf in full_pairs:
@@ -68,7 +81,7 @@ class VisionPipeline:
         extraction = adapter.parse_ocr_lines(all_lines, roi_texts=roi_texts)
         if confidences:
             extraction.ocr_confidence = float(sum(confidences) / len(confidences))
-        return extraction, roi_title_found
+        return extraction, bool(roi_title_found and extraction.title_text.strip())
 
     def ocr_warped_card(
         self,

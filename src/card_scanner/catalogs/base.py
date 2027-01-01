@@ -20,6 +20,7 @@ class RoiBox:
     y1: float
     x2: float
     y2: float
+    rotation_deg: float = 0.0
 
 
 class CatalogAdapter(ABC):

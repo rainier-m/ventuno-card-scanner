@@ -27,10 +27,24 @@ def _single_name_similarity(q: str, t: str) -> float:
         return 0.0
     if q == t:
         return 1.0
+    # Normalize punctuation like ":" / "—" / "," so "Johnny Silverhand Never Stop Fighting"
+    # matches "Johnny Silverhand: Never Stop Fighting" cleanly.
+    q_norm = re.sub(r"[:—–,\-]+", " ", q)
+    q_norm = re.sub(r"\s+", " ", q_norm).strip()
+    t_norm = re.sub(r"[:—–,\-]+", " ", t)
+    t_norm = re.sub(r"\s+", " ", t_norm).strip()
+    if q_norm == t_norm:
+        return 1.0
+    # Also tolerate occasional missing spaces in tight bold fonts ("NEVERSTOPFIGHTING")
+    q_compact = re.sub(r"\s+", "", q_norm)
+    t_compact = re.sub(r"\s+", "", t_norm)
+    if q_compact and q_compact == t_compact:
+        return 0.98
     # Use token_sort_ratio (order-invariant without letting 1-word tokens like "Survivor" score 1.0!)
-    r_full = fuzz.ratio(q, t) / 100.0
-    r_sort = fuzz.token_sort_ratio(q, t) / 100.0
-    return float(max(r_sort, 0.5 * r_full + 0.5 * r_sort))
+    r_full = fuzz.ratio(q_norm, t_norm) / 100.0
+    r_sort = fuzz.token_sort_ratio(q_norm, t_norm) / 100.0
+    r_compact = (fuzz.ratio(q_compact, t_compact) / 100.0) * 0.96 if (len(q_compact) >= 8 and len(t_compact) >= 8) else 0.0
+    return float(max(r_sort, 0.5 * r_full + 0.5 * r_sort, r_compact))
 
 
 def _name_similarity(query: str, target: str) -> float:
@@ -70,10 +84,12 @@ class CardMatcher:
         by_id: dict[str, CardRecord] = {}
 
         if extraction.set_code and extraction.collector_number:
-            for c in self.catalog_db.find_by_set_collector(
-                game_id, extraction.set_code, extraction.collector_number
-            ):
-                by_id[c.printing_id] = c
+            lookup_cols = [extraction.collector_number]
+            if extraction.metadata.get("is_beta") and not extraction.collector_number.startswith("β"):
+                lookup_cols.append(f"β{extraction.collector_number.zfill(3)}")
+            for col in lookup_cols:
+                for c in self.catalog_db.find_by_set_collector(game_id, extraction.set_code, col):
+                    by_id[c.printing_id] = c
             base_set = str(extraction.metadata.get("base_set_code") or "").strip()
             if base_set and not by_id:
                 for c in self.catalog_db.find_by_set_collector(
@@ -136,6 +152,8 @@ class CardMatcher:
 
         ext_set = (extraction.set_code or "").strip().lower()
         ext_col = normalize_collector(extraction.collector_number or "")
+        ext_is_beta = bool(extraction.metadata.get("is_beta"))
+        ext_beta_col = f"β{(extraction.collector_number or '').strip().lower().zfill(3)}" if ext_col else ""
 
         is_token_ocr = ("token" in (extraction.type_line or "").lower()) or bool(
             extraction.metadata.get("is_token")
@@ -165,9 +183,18 @@ class CardMatcher:
                     or (is_token_card and not has_nontoken_type and card_set == f"t{ext_set}")
                 )
             )
-            col_match = bool(ext_col and normalize_collector(card.collector_number) == ext_col)
+            card_col_norm = normalize_collector(card.collector_number)
+            card_is_beta = card_col_norm.startswith("β") or bool(card.extra.get("is_beta"))
+            if ext_is_beta:
+                exact_beta_match = bool(ext_col and card_col_norm == ext_beta_col)
+                fallback_num_match = bool(ext_col and not card_is_beta and card_col_norm == ext_col)
+                col_match = exact_beta_match or fallback_num_match
+            else:
+                exact_beta_match = False
+                fallback_num_match = False
+                col_match = bool(ext_col and card_col_norm == ext_col)
             if set_match and col_match:
-                c_bonus = 0.15
+                c_bonus = 0.08 if fallback_num_match else 0.15
             elif col_match and n_score >= self.name_threshold:
                 # Exact collector number (e.g. "205" vs "296", or "87" vs "87p") cleanly breaks ties
                 c_bonus = 0.06
