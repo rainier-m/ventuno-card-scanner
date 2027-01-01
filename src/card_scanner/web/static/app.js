@@ -8,6 +8,7 @@
     activeTab: "scan",
     lastScan: null,
     lastReview: null,
+    stagedFrame: null,
     reassignScan: null,
     activeBinderItem: null,
     lastDiagnostics: null,
@@ -75,6 +76,61 @@
       if (btn.dataset.tab === "calibrate") loadCameraControls();
     });
   });
+
+  function updateStepIndicator(step) {
+    const s1 = $("step-1-chip");
+    const s2 = $("step-2-chip");
+    const s3 = $("step-3-chip");
+    if (!s1 || !s2 || !s3) return;
+    [s1, s2, s3].forEach((el) => { el.classList.remove("active", "done"); });
+    if (step === 1) {
+      s1.classList.add("active");
+    } else if (step === 2) {
+      s1.classList.add("done");
+      s2.classList.add("active");
+    } else if (step === 3) {
+      s1.classList.add("done");
+      s2.classList.add("done");
+      s3.classList.add("active");
+    }
+  }
+
+  function renderStagedFrame(staged) {
+    state.stagedFrame = staged || null;
+    const panel = $("staged-panel");
+    if (!panel) return;
+    if (!staged || !staged.stage_id) {
+      panel.classList.add("hidden");
+      updateStepIndicator(state.lastScan || state.lastReview ? 3 : 1);
+      return;
+    }
+    panel.classList.remove("hidden");
+    updateStepIndicator(2);
+    const roiOn = $("staged-roi-toggle") && $("staged-roi-toggle").checked;
+    const sep = staged.preview_url.includes("?") ? "&" : "?";
+    $("staged-preview-img").src = `${staged.preview_url}${sep}roi=${roiOn ? "true" : "false"}`;
+
+    const g = staged.geometry || {};
+    $("staged-metrics").textContent = `Sharpness: ${g.sharpness ?? "—"} · Glare: ${g.glare_pct ?? 0}% · Burst: ${staged.burst_frames_used || 1} frame(s) · Rotation: ${staged.rotation_deg || 0}°`;
+
+    const pill = $("staged-status-pill");
+    const warnList = $("staged-warnings");
+    warnList.innerHTML = "";
+    if (staged.warnings && staged.warnings.length) {
+      pill.textContent = "Check Framing";
+      pill.className = "pill warn";
+      staged.warnings.forEach((w) => {
+        const li = document.createElement("li");
+        li.textContent = w;
+        warnList.appendChild(li);
+      });
+      warnList.classList.remove("hidden");
+    } else {
+      pill.textContent = "Framed & Ready";
+      pill.className = "pill ok";
+      warnList.classList.add("hidden");
+    }
+  }
 
   function renderDiagnostics(diag) {
     if (!diag) return;
@@ -220,17 +276,29 @@
     updateExportLinks();
 
     const m = data.metrics || {};
-    if (m.trigger_state === "locked") {
+    if (data.staged_frame && (!state.stagedFrame || state.stagedFrame.stage_id !== data.staged_frame.stage_id)) {
+      renderStagedFrame(data.staged_frame);
+    } else if (!data.staged_frame && state.stagedFrame) {
+      renderStagedFrame(null);
+    }
+
+    if (m.trigger_state === "staged" || state.stagedFrame) {
+      $("metric-card").textContent = "Framed — Ready to Process";
+      $("metric-card").className = "pill ok";
+    } else if (m.trigger_state === "locked") {
       $("metric-card").textContent = "Card Locked (Swap Next)";
       $("metric-card").className = "pill ok";
     } else if (m.has_card && m.trigger_state === "settling") {
       $("metric-card").textContent = "New Card — Settling...";
       $("metric-card").className = "pill warn";
-    } else if (m.has_card) {
-      $("metric-card").textContent = "Card Detected";
+    } else if (m.has_card && m.frame_ready) {
+      $("metric-card").textContent = "Card Framed — Click Frame Card";
       $("metric-card").className = "pill ok";
+    } else if (m.has_card) {
+      $("metric-card").textContent = m.edge_warning ? "Near Edge — Slide Inward" : "Card Detected";
+      $("metric-card").className = "pill warn";
     } else {
-      $("metric-card").textContent = "Ready for Card";
+      $("metric-card").textContent = "Step 1: Place Card in Guide";
       $("metric-card").className = "pill";
     }
     $("metric-sharp").textContent = `Sharpness: ${m.sharpness ?? 0}`;
@@ -831,16 +899,91 @@
     state.chimeEnabled = e.target.checked;
   });
 
+  async function runFrameCard() {
+    const btn = $("frame-card-btn");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/scan/frame", { method: "POST" });
+      if (!res.framed) {
+        showToast(res.message || "No 63x88mm card detected inside the guide");
+        return;
+      }
+      renderStagedFrame(res);
+      showToast(res.ready ? "Card framed — click Proceed to Scan" : "Card framed — check warnings or Re-Frame");
+    } catch (err) {
+      showToast("Frame error: " + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function runProceedStagedScan() {
+    if (!state.stagedFrame) return;
+    const btn = $("proceed-scan-btn");
+    btn.disabled = true;
+    btn.textContent = "Scanning...";
+    try {
+      const res = await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}/process`, {
+        method: "POST",
+      });
+      renderStagedFrame(null);
+      if (res.diagnostics) renderDiagnostics(res.diagnostics);
+      if (res.decision === "auto_accept" && res.scan) {
+        renderLastScan(res.scan);
+        updateStepIndicator(3);
+        hydrateLatestScan();
+      } else if (res.decision === "needs_review" && res.review) {
+        renderLastReview(res.review);
+        updateStepIndicator(3);
+      } else if (res.decision === "no_card") {
+        showToast("No card could be read from framed capture");
+      }
+      refreshStatus();
+    } catch (err) {
+      showToast("Process error: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "2. Proceed to Scan";
+    }
+  }
+
+  $("frame-card-btn").addEventListener("click", runFrameCard);
+  $("reframe-btn").addEventListener("click", runFrameCard);
+  $("proceed-scan-btn").addEventListener("click", runProceedStagedScan);
+
+  $("rotate-staged-btn").addEventListener("click", async () => {
+    if (!state.stagedFrame) return;
+    const updated = await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}/rotate`, {
+      method: "POST",
+    });
+    renderStagedFrame(updated);
+  });
+
+  $("cancel-staged-btn").addEventListener("click", async () => {
+    if (!state.stagedFrame) return;
+    await api(`/api/scan/staged/${encodeURIComponent(state.stagedFrame.stage_id)}`, { method: "DELETE" });
+    renderStagedFrame(null);
+    updateStepIndicator(1);
+    showToast("Framing cleared — ready for next card");
+  });
+
+  $("staged-roi-toggle").addEventListener("change", () => {
+    if (state.stagedFrame) renderStagedFrame(state.stagedFrame);
+  });
+
   $("scan-now-btn").addEventListener("click", async () => {
     $("scan-now-btn").disabled = true;
     try {
       const res = await api("/api/scan/trigger", { method: "POST" });
+      renderStagedFrame(null);
       if (res.diagnostics) renderDiagnostics(res.diagnostics);
       if (res.decision === "auto_accept" && res.scan) {
         renderLastScan(res.scan);
+        updateStepIndicator(3);
         hydrateLatestScan();
       } else if (res.decision === "needs_review" && res.review) {
         renderLastReview(res.review);
+        updateStepIndicator(3);
       }
       if (res.decision === "no_card") showToast("No 63x88mm card detected in frame");
       if (res.decision === "no_frame") showToast("Camera frame unavailable");
@@ -1320,11 +1463,24 @@
     };
   }
 
-  // Spacebar shortcut for fast desk scanning
+  // Keyboard shortcuts: Space to Frame (or Proceed if already framed), Enter to Proceed, Escape to Cancel
   window.addEventListener("keydown", (e) => {
-    if (e.code === "Space" && document.activeElement.tagName !== "INPUT") {
+    const tag = document.activeElement ? document.activeElement.tagName : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (state.activeTab !== "scan") return;
+    if (e.code === "Space") {
       e.preventDefault();
-      $("scan-now-btn").click();
+      if (state.stagedFrame) {
+        $("proceed-scan-btn").click();
+      } else {
+        $("frame-card-btn").click();
+      }
+    } else if (e.code === "Enter" && state.stagedFrame) {
+      e.preventDefault();
+      $("proceed-scan-btn").click();
+    } else if (e.code === "Escape" && state.stagedFrame) {
+      e.preventDefault();
+      $("cancel-staged-btn").click();
     }
   });
 

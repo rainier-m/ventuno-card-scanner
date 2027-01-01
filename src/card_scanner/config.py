@@ -44,7 +44,7 @@ class AppConfig(BaseModel):
     forwarded_allow_ips: str = "127.0.0.1,::1"
     data_dir: Path = Path("data")
     active_game: str = "mtg"
-    auto_scan: bool = True
+    auto_scan: bool = False
     pokewallet_api_key: SecretStr | None = None
     camera: CameraConfig = Field(default_factory=CameraConfig)
     trigger: TriggerConfig = Field(default_factory=TriggerConfig)

@@ -4,7 +4,7 @@ proxy_headers: true
 forwarded_allow_ips: "127.0.0.1,::1"
 data_dir: "data"
 active_game: "mtg"
-auto_scan: true
+auto_scan: false
 
 camera:
   backend: "auto" # auto | v4l2 | opencv | replay

@@ -46,20 +46,24 @@
           <div class="panel-header">
             <h2>Live Camera</h2>
             <div class="metrics-bar">
-              <span class="pill" id="metric-card">No Card</span>
+              <span class="pill" id="metric-card">Ready to Frame</span>
               <span class="pill" id="metric-sharp">Sharpness: —</span>
               <span class="pill" id="metric-glare">Glare: —</span>
             </div>
+          </div>
+          <div class="step-bar" aria-label="Scanning workflow steps">
+            <span class="step-chip active" id="step-1-chip">1. Frame Card</span>
+            <span class="step-arrow">→</span>
+            <span class="step-chip" id="step-2-chip">2. Inspect &amp; Proceed</span>
+            <span class="step-arrow">→</span>
+            <span class="step-chip" id="step-3-chip">3. Confirm / File</span>
           </div>
           <div class="video-wrap">
             <img id="mjpeg-feed" src="/stream/mjpeg" alt="Live webcam feed" />
           </div>
           <div class="action-row">
-            <button id="scan-now-btn" class="btn btn-primary btn-lg">Scan Now</button>
-            <label class="toggle-chip">
-              <input type="checkbox" id="auto-scan-toggle" checked />
-              <span>Auto-Scan</span>
-            </label>
+            <button id="frame-card-btn" class="btn btn-primary btn-lg">1. Frame Card</button>
+            <button id="scan-now-btn" class="btn btn-lg" title="Skip preview and scan immediately">Quick Scan</button>
             <label class="toggle-chip">
               <input type="checkbox" id="roi-toggle" />
               <span>ROI Overlay</span>
@@ -68,6 +72,34 @@
               <input type="checkbox" id="chime-toggle" checked />
               <span>Chime</span>
             </label>
+            <label class="toggle-chip" title="Off by default — enable only for hands-free continuous scanning">
+              <input type="checkbox" id="auto-scan-toggle" />
+              <span>Auto-Scan</span>
+            </label>
+          </div>
+          <div id="staged-panel" class="staged-panel hidden">
+            <div class="panel-header">
+              <h2>Step 2: Framed Card Preview</h2>
+              <span class="pill ok" id="staged-status-pill">Ready to Process</span>
+            </div>
+            <div class="staged-layout">
+              <img id="staged-preview-img" alt="Framed card preview" />
+              <div class="staged-meta">
+                <p id="staged-metrics" class="subtle"></p>
+                <ul id="staged-warnings" class="staged-warnings hidden"></ul>
+                <p class="subtle">Verify the card is straight and readable, then click <strong>Proceed to Scan</strong> (or press <code>Enter</code>).</p>
+                <div class="action-row" style="margin-top:8px;">
+                  <button id="proceed-scan-btn" class="btn btn-success btn-lg">2. Proceed to Scan</button>
+                  <button id="rotate-staged-btn" class="btn btn-sm">Rotate 180°</button>
+                  <button id="reframe-btn" class="btn btn-sm">Re-Frame</button>
+                  <button id="cancel-staged-btn" class="btn btn-danger btn-sm">Cancel</button>
+                </div>
+                <label class="toggle-chip" style="margin-top:8px;">
+                  <input type="checkbox" id="staged-roi-toggle" />
+                  <span>Show OCR Zones on Preview</span>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
 

@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -33,6 +34,20 @@ from card_scanner.vision.detector import (
 from card_scanner.vision.pipeline import VisionPipeline
 
 EventCallback = Callable[[dict], None]
+
+
+@dataclass
+class _StagedFrame:
+    stage_id: str
+    raw_frame: np.ndarray
+    detected: DetectedCard
+    burst_frames_used: int = 1
+    rotation_deg: int = 0
+    version: int = 1
+    edge_warning: bool = False
+    warnings: list[str] = field(default_factory=list)
+    ready: bool = True
+    created_at: float = field(default_factory=time.time)
 
 
 class ScannerEngine:
@@ -79,6 +94,7 @@ class ScannerEngine:
 
         self._latest_frame: np.ndarray | None = None
         self._latest_detected: DetectedCard | None = None
+        self._staged: _StagedFrame | None = None
         self._last_diagnostics: dict | None = None
         self._last_scan_id: int | None = None
         self._last_scan_raw_frame: np.ndarray | None = None
@@ -234,7 +250,17 @@ class ScannerEngine:
                         "has_card": detected is not None,
                         "sharpness": round(detected.sharpness, 1) if detected else 0.0,
                         "glare_pct": round(detected.glare_pct, 1) if detected else 0.0,
-                        "trigger_state": self.trigger.state,
+                        "frame_ready": bool(
+                            detected is not None
+                            and detected.sharpness >= self.config.matching.min_sharpness
+                            and detected.glare_pct <= 18.0
+                            and not self._is_near_frame_edge(frame, detected.contour)
+                        ),
+                        "edge_warning": bool(
+                            detected is not None
+                            and self._is_near_frame_edge(frame, detected.contour)
+                        ),
+                        "trigger_state": self.trigger.state if self.auto_scan else ("staged" if self._staged is not None else "manual"),
                         "scene_diff": self.trigger.last_scene_diff,
                         "scene_hash_dist": self.trigger.last_scene_hash_dist,
                         "camera_restarts": self._camera_restarts,
@@ -276,6 +302,49 @@ class ScannerEngine:
         with self._lock:
             return dict(self._last_diagnostics) if self._last_diagnostics is not None else None
 
+    @staticmethod
+    def _is_near_frame_edge(frame_bgr: np.ndarray, contour: np.ndarray, margin_px: int = 12) -> bool:
+        if contour is None or contour.size == 0:
+            return False
+        h, w = frame_bgr.shape[:2]
+        pts = contour.reshape(-1, 2)
+        return bool(
+            np.min(pts[:, 0]) <= margin_px
+            or np.min(pts[:, 1]) <= margin_px
+            or np.max(pts[:, 0]) >= (w - 1 - margin_px)
+            or np.max(pts[:, 1]) >= (h - 1 - margin_px)
+        )
+
+    @staticmethod
+    def _draw_framing_guide(canvas: np.ndarray, has_card: bool, frame_ready: bool) -> None:
+        """Draw subtle 63:88 framing corner brackets so cards stay centered with clean mat margin."""
+        h, w = canvas.shape[:2]
+        # Landscape 88:63 target zone centered with ~11% vertical margin
+        guide_h = int(h * 0.78)
+        guide_w = int(round(guide_h * (88.0 / 63.0)))
+        if guide_w > int(w * 0.86):
+            guide_w = int(w * 0.86)
+            guide_h = int(round(guide_w * (63.0 / 88.0)))
+        x1 = (w - guide_w) // 2
+        y1 = (h - guide_h) // 2
+        x2 = x1 + guide_w
+        y2 = y1 + guide_h
+        corner = max(24, int(min(guide_w, guide_h) * 0.08))
+        color = (60, 220, 100) if frame_ready else ((0, 185, 255) if has_card else (160, 175, 195))
+        thick = 3 if frame_ready else 2
+        # Top-left
+        cv2.line(canvas, (x1, y1), (x1 + corner, y1), color, thick, cv2.LINE_AA)
+        cv2.line(canvas, (x1, y1), (x1, y1 + corner), color, thick, cv2.LINE_AA)
+        # Top-right
+        cv2.line(canvas, (x2, y1), (x2 - corner, y1), color, thick, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y1), (x2, y1 + corner), color, thick, cv2.LINE_AA)
+        # Bottom-left
+        cv2.line(canvas, (x1, y2), (x1 + corner, y2), color, thick, cv2.LINE_AA)
+        cv2.line(canvas, (x1, y2), (x1, y2 - corner), color, thick, cv2.LINE_AA)
+        # Bottom-right
+        cv2.line(canvas, (x2, y2), (x2 - corner, y2), color, thick, cv2.LINE_AA)
+        cv2.line(canvas, (x2, y2), (x2, y2 - corner), color, thick, cv2.LINE_AA)
+
     def get_latest_annotated_jpeg(self, show_roi: bool | None = None) -> bytes | None:
         with self._lock:
             frame = self._latest_frame.copy() if self._latest_frame is not None else None
@@ -290,10 +359,20 @@ class ScannerEngine:
             detected = detect_and_deskew(frame)
 
         canvas = frame.copy()
+        edge_warn = bool(detected is not None and self._is_near_frame_edge(canvas, detected.contour))
+        frame_ready = bool(
+            detected is not None
+            and detected.sharpness >= self.config.matching.min_sharpness
+            and detected.glare_pct <= 18.0
+            and not edge_warn
+        )
+        self._draw_framing_guide(canvas, has_card=(detected is not None), frame_ready=frame_ready)
+
         if detected is not None:
-            color = (60, 220, 100) if detected.sharpness >= self.config.matching.min_sharpness else (0, 185, 255)
+            color = (60, 220, 100) if frame_ready else (0, 185, 255)
             cv2.polylines(canvas, [detected.contour.reshape(-1, 1, 2)], True, color, 3)
-            label = f"CARD | Sharpness: {detected.sharpness:.0f} | Glare: {detected.glare_pct:.1f}%"
+            status_tag = "FRAMED & READY" if frame_ready else ("NEAR EDGE" if edge_warn else "CHECK FOCUS/GLARE")
+            label = f"{status_tag} | Sharp: {detected.sharpness:.0f} | Glare: {detected.glare_pct:.1f}%"
             cv2.putText(canvas, label, (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
 
             if roi_flag and active_game in self.registry.all_ids():
@@ -324,17 +403,223 @@ class ScannerEngine:
         else:
             cv2.putText(
                 canvas,
-                "Waiting for 63x88mm card...",
+                "Step 1: Center card inside brackets, then click Frame Card",
                 (16, 36),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.8,
-                (180, 180, 180),
+                0.75,
+                (190, 200, 215),
                 2,
                 cv2.LINE_AA,
             )
 
         ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         return bytes(buf) if ok else None
+
+    @staticmethod
+    def _serialize_staged(staged: _StagedFrame) -> dict:
+        d = staged.detected
+        return {
+            "framed": True,
+            "stage_id": staged.stage_id,
+            "preview_url": f"/api/scan/staged/{staged.stage_id}?v={staged.version}",
+            "rotation_deg": staged.rotation_deg,
+            "burst_frames_used": staged.burst_frames_used,
+            "ready": staged.ready,
+            "edge_warning": staged.edge_warning,
+            "warnings": list(staged.warnings),
+            "geometry": {
+                "aspect_ratio": round(d.aspect_ratio, 3),
+                "area_ratio": round(d.area_ratio, 3),
+                "sharpness": round(d.sharpness, 1),
+                "glare_pct": round(d.glare_pct, 1),
+            },
+        }
+
+    def get_staged_info(self) -> dict | None:
+        with self._lock:
+            if self._staged is None:
+                return None
+            return self._serialize_staged(self._staged)
+
+    def frame_card(self) -> dict:
+        """Step 1: Capture a denoised burst and stage the straightened card preview without running OCR."""
+        raw_frame, burst_used = self.capture_sharpest_burst()
+        if raw_frame is None:
+            return {
+                "framed": False,
+                "reason": "camera_unavailable",
+                "message": "No camera frame available.",
+            }
+        detected = detect_and_deskew(raw_frame)
+        if detected is None:
+            return {
+                "framed": False,
+                "reason": "no_card_detected",
+                "message": "No 63x88mm card detected — center the card inside the framing brackets and try again.",
+            }
+
+        edge_warn = self._is_near_frame_edge(raw_frame, detected.contour)
+        warnings: list[str] = []
+        if edge_warn:
+            warnings.append("Card is close to frame edge — slide slightly toward the center.")
+        if detected.sharpness < self.config.matching.min_sharpness:
+            warnings.append(f"Low sharpness ({detected.sharpness:.0f}) — check camera focus.")
+        if detected.glare_pct > 18.0:
+            warnings.append(f"High glare ({detected.glare_pct:.1f}%) — soften or angle light.")
+
+        staged = _StagedFrame(
+            stage_id=uuid.uuid4().hex[:10],
+            raw_frame=raw_frame,
+            detected=detected,
+            burst_frames_used=burst_used,
+            rotation_deg=0,
+            version=1,
+            edge_warning=edge_warn,
+            warnings=warnings,
+            ready=(len(warnings) == 0),
+        )
+        with self._lock:
+            self._staged = staged
+        return self._serialize_staged(staged)
+
+    def get_staged_preview_jpeg(
+        self, stage_id: str | None = None, show_roi: bool = False
+    ) -> bytes | None:
+        with self._lock:
+            staged = self._staged
+            active_game = self.active_game
+        if staged is None:
+            return None
+        if stage_id is not None and staged.stage_id != stage_id:
+            return None
+        img = staged.detected.warped_bgr.copy()
+        if show_roi and active_game in self.registry.all_ids():
+            h, w = img.shape[:2]
+            for box in self.registry.get(active_game).roi_profile():
+                cv2.rectangle(
+                    img,
+                    (int(box.x1 * w), int(box.y1 * h)),
+                    (int(box.x2 * w), int(box.y2 * h)),
+                    (0, 220, 255),
+                    3,
+                )
+                cv2.putText(
+                    img,
+                    box.name,
+                    (int(box.x1 * w) + 6, int(box.y1 * h) + 26),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.75,
+                    (0, 220, 255),
+                    2,
+                )
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        return bytes(buf) if ok else None
+
+    def rotate_staged_frame(self, stage_id: str) -> dict | None:
+        with self._lock:
+            staged = self._staged
+            if staged is None or staged.stage_id != stage_id:
+                return None
+            rot_bgr = cv2.rotate(staged.detected.warped_bgr, cv2.ROTATE_180)
+            staged.detected = DetectedCard(
+                contour=staged.detected.contour,
+                warped_bgr=rot_bgr,
+                aspect_ratio=staged.detected.aspect_ratio,
+                area_ratio=staged.detected.area_ratio,
+                sharpness=staged.detected.sharpness,
+                glare_pct=staged.detected.glare_pct,
+            )
+            staged.rotation_deg = (staged.rotation_deg + 180) % 360
+            staged.version += 1
+            return self._serialize_staged(staged)
+
+    def clear_staged_frame(self, stage_id: str | None = None) -> bool:
+        with self._lock:
+            if self._staged is None:
+                return False
+            if stage_id is not None and self._staged.stage_id != stage_id:
+                return False
+            self._staged = None
+            return True
+
+    def _recognize_warped(
+        self,
+        detected: DetectedCard,
+        game_id: str,
+        initial_rotated: bool = False,
+    ) -> tuple[DetectedCard, MatchResult | None, bool]:
+        games_to_try = [game_id] if game_id != "auto" else ["mtg", "cyberpunk"]
+        best_detected = detected
+        best_result: MatchResult | None = None
+        best_rotated = initial_rotated
+
+        for gid in games_to_try:
+            adapter = self.registry.get(gid)
+            ext = self.vision.ocr_warped_card(detected.warped_bgr, adapter)
+            res = self.matcher.match(gid, ext, detected=detected)
+            cur_det = detected
+            cur_rot = initial_rotated
+
+            if res.decision != "auto_accept":
+                rot_bgr = cv2.rotate(detected.warped_bgr, cv2.ROTATE_180)
+                rot_det = DetectedCard(
+                    contour=detected.contour,
+                    warped_bgr=rot_bgr,
+                    aspect_ratio=detected.aspect_ratio,
+                    area_ratio=detected.area_ratio,
+                    sharpness=detected.sharpness,
+                    glare_pct=detected.glare_pct,
+                )
+                rot_ext = self.vision.ocr_warped_card(rot_bgr, adapter)
+                rot_res = self.matcher.match(gid, rot_ext, detected=rot_det)
+                if (rot_res.decision == "auto_accept", rot_res.confidence) > (
+                    res.decision == "auto_accept",
+                    res.confidence,
+                ):
+                    cur_det, res, cur_rot = rot_det, rot_res, (not initial_rotated)
+
+            if best_result is None or (
+                (res.decision == "auto_accept", res.confidence)
+                > (best_result.decision == "auto_accept", best_result.confidence)
+            ):
+                best_detected = cur_det
+                best_result = res
+                best_rotated = cur_rot
+            if res.decision == "auto_accept" and game_id != "auto":
+                break
+        return best_detected, best_result, best_rotated
+
+    def process_staged_frame(
+        self, stage_id: str, game_id: str | None = None
+    ) -> dict:
+        """Step 2: Run OCR + matching on the staged framed card and commit the result."""
+        with self._lock:
+            staged = self._staged
+            if staged is None or staged.stage_id != stage_id:
+                raise KeyError(f"Staged frame {stage_id!r} not found")
+            gid = game_id or self.active_game
+            session_id = self.active_session_id
+            self._staged = None
+
+        detected, match_res, was_rotated = self._recognize_warped(
+            staged.detected,
+            gid,
+            initial_rotated=(staged.rotation_deg == 180),
+        )
+        with self._lock:
+            self.trigger.mark_scanned(
+                staged.raw_frame,
+                card_crop=detected.warped_bgr,
+                card_contour=detected.contour,
+            )
+        return self._commit_scan_result(
+            session_id=session_id,
+            detected=detected,
+            match_res=match_res,
+            was_rotated=was_rotated,
+            best_raw_frame=staged.raw_frame,
+            burst_used=staged.burst_frames_used,
+        )
 
     def _recognize_frame(
         self, frame_bgr: np.ndarray, game_id: str
@@ -652,6 +937,25 @@ class ScannerEngine:
                     best_raw_frame = retry_frame
                     burst_used = 1
 
+        return self._commit_scan_result(
+            session_id=session_id,
+            detected=detected,
+            match_res=match_res,
+            was_rotated=was_rotated,
+            best_raw_frame=best_raw_frame,
+            burst_used=burst_used,
+        )
+
+    def _commit_scan_result(
+        self,
+        *,
+        session_id: int,
+        detected: DetectedCard | None,
+        match_res: MatchResult | None,
+        was_rotated: bool,
+        best_raw_frame: np.ndarray,
+        burst_used: int,
+    ) -> dict:
         if detected is None or match_res is None:
             diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=None)
             diag["burst_frames_used"] = burst_used

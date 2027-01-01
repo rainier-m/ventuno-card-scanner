@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from card_scanner.calibration.benchmark import (
@@ -149,6 +149,7 @@ def build_router(
             "tailscale": ts.model_dump(),
             "last_diagnostics": engine.get_last_diagnostics(),
             "latest_pending_review": latest_review,
+            "staged_frame": engine.get_staged_info(),
         }
 
     @router.get("/api/diagnostics")
@@ -179,6 +180,42 @@ def build_router(
     @router.post("/api/scan/trigger")
     def trigger_scan(game_id: str | None = None) -> dict:
         return engine.trigger_manual_scan(game_id=game_id)
+
+    @router.post("/api/scan/frame")
+    def frame_card() -> dict:
+        return engine.frame_card()
+
+    @router.get("/api/scan/staged/{stage_id}")
+    def get_staged_preview(stage_id: str, roi: bool = False) -> Response:
+        jpeg = engine.get_staged_preview_jpeg(stage_id=stage_id, show_roi=roi)
+        if jpeg is None:
+            raise HTTPException(status_code=404, detail="Staged frame not found")
+        return Response(
+            content=jpeg,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/api/scan/staged/{stage_id}/rotate")
+    def rotate_staged_card(stage_id: str) -> dict:
+        info = engine.rotate_staged_frame(stage_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="Staged frame not found")
+        return info
+
+    @router.post("/api/scan/staged/{stage_id}/process")
+    def process_staged_card(stage_id: str, game_id: str | None = None) -> dict:
+        try:
+            return engine.process_staged_frame(stage_id, game_id=game_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Staged frame not found or already processed")
+
+    @router.delete("/api/scan/staged/{stage_id}")
+    def cancel_staged_card(stage_id: str) -> dict:
+        ok = engine.clear_staged_frame(stage_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Staged frame not found")
+        return {"cleared": True, "stage_id": stage_id}
 
     @router.get("/api/sessions")
     def list_sessions() -> dict:

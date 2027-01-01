@@ -160,9 +160,64 @@ select, input[type="text"], input[type="search"], input[type="file"], input[type
 }
 .btn:hover { border-color: var(--accent); }
 .btn-primary { background: var(--accent); color: #09131c; border-color: var(--accent); }
+.btn-success { background: var(--green); color: #06180d; border-color: var(--green); }
 .btn-danger { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
 .btn-sm { padding: 6px 11px; font-size: 0.82rem; min-height: 34px; }
 .btn-lg { padding: 11px 20px; font-size: 1rem; min-height: 46px; }
+
+.step-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.step-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.step-chip.active {
+  color: #09131c;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.step-chip.done {
+  color: var(--green);
+  border-color: rgba(34,197,94,0.45);
+}
+.step-arrow { color: var(--muted); font-size: 0.82rem; }
+
+.staged-panel {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.staged-layout {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.staged-layout img {
+  width: 170px;
+  aspect-ratio: 63 / 88;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 2px solid var(--accent);
+  background: #0b0e14;
+}
+.staged-meta { flex: 1; min-width: 220px; }
+.staged-warnings {
+  margin: 6px 0;
+  padding-left: 18px;
+  color: var(--amber);
+  font-size: 0.84rem;
+}
 
 .toggle-chip {
   display: inline-flex;
