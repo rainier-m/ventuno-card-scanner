@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Sequence
 
 import httpx
+from rapidfuzz import fuzz
 
 from card_scanner.catalogs.base import CatalogAdapter, RoiBox
 from card_scanner.models import CardRecord, OcrExtraction
@@ -55,22 +56,22 @@ _CARD_TYPES = {"LEGEND", "UNIT", "GEAR", "PROGRAM"}
 # Common Cyberpunk TCG classification/keyword pills that appear just beneath the title/subtitle
 _TAG_TOKENS = {
     "MERC", "ROCKER", "SAMURAI", "CORPO", "NETRUNNER", "FIXER", "NOMAD", "SOLO",
-    "TECHIE", "MEDTECH", "MEDIA", "LAWMAN", "GANG", "MAELSTROM", "TYGER CLAWS",
+    "TECHIE", "MEDTECH", "MEDIA", "LAWMAN", "GANG", "GANGER", "MAELSTROM", "TYGER CLAWS",
     "VALENTINOS", "VOODOO BOYS", "ANIMALS", "6TH STREET", "MOX", "ARASAKA",
     "MILITECH", "KANG TAO", "BIOTECHNICA", "TRAUMA TEAM", "NCPD", "MAXTAC",
     "CYBERWARE", "WEAPON", "VEHICLE", "QUICKHACK", "BRAINDANCE", "DAEMON",
-    "ACTION", "EQUIPMENT", "DRONE", "AI", "CALL", "GO SOLO", "QUICK", "PLAY",
+    "ACTION", "EQUIPMENT", "DRONE", "AI", "CALL", "GO SOLO", "QUICK", "PLAY", "DEFEATED",
 }
 
 # Full combined serial e.g. "MS01-WNC β001", "MSOI-WNC 011", "SD01-WNC 003", "MS01-WNC 005b"
 _SERIAL_PATTERN = re.compile(
-    r"\b((?:MS|SD|DD|PR|BT|PRM)[0O]?[0-9OILl]?-[A-Z]{2,5})\s*(?:\[[A-Zβß]\]\s*)?[-:#]?\s*(?:([βßB8])(\d{3}[a-z]?)|(\d{3}[a-z]?))\b",
+    r"\b((?:MS|SD|DD|PR|BT|PRM)[0O]?[0-9OILl]?)\s*[-]?\s*([A-Z]{2,5})\s*(?:[\[\(][A-Zβß][\]\)]\s*)?[-:#]?\s*(?:([βßB8])(\d{3}[a-z]?)|(\d{3}[a-z]?))\b",
     re.IGNORECASE,
 )
 
-# Standalone set code along bottom-left edge (handles OCR 0->O, 1->I/L glitches like "MSOI-WNC[A]")
+# Standalone set code along bottom-left edge (handles OCR 0->O, 1->I/L, C->G glitches & split lines like "MS01\nWNC(A)")
 _SET_CODE_ONLY_PATTERN = re.compile(
-    r"\b((?:MS|SD|DD|PR|BT|PRM)[0O]?[0-9OILl]?-[A-Z]{2,5})\b",
+    r"\b((?:MS|SD|DD|PR|BT|PRM)[0O]?[0-9OILl]?)\s*[-]?\s*(WN[CG][A-Z]{0,3}|[A-Z]{3,5})\b",
     re.IGNORECASE,
 )
 
@@ -82,15 +83,15 @@ _CORNER_NUM_PATTERN = re.compile(
 
 
 def _normalize_set_code_ocr(raw: str) -> str:
-    """Normalize OCR lookalikes in Cyberpunk set prefix digits (e.g. MSOI-WNCI -> MS01-WNC)."""
+    """Normalize OCR lookalikes in Cyberpunk set prefix digits (e.g. MSOI-WNGIAJ -> MS01-WNC)."""
     s = raw.strip().upper().replace(" ", "")
-    m = re.match(r"^(MS|SD|DD|PR|BT|PRM)([0-9OIL]{1,2})(-[A-Z]{2,5})?$", s)
+    m = re.match(r"^(MS|SD|DD|PR|BT|PRM)([0-9OIL]{1,2})(-[A-Z]{2,7})?$", s)
     if not m:
         return s
     prefix, digits, suffix = m.group(1), m.group(2), m.group(3) or ""
     digits_fixed = digits.replace("O", "0").replace("I", "1").replace("L", "1")
-    # OCR frequently reads the "[" of "MS01-WNC[A]" as a trailing "I" or "L"
-    if suffix in ("-WNCI", "-WNCL", "-WNCA"):
+    # OCR frequently reads "WNC[A]" as "WNCI", "WNCL", "WNCA", or "WNGIAJ"
+    if suffix.startswith("-WNC") or suffix.startswith("-WNG"):
         suffix = "-WNC"
     return f"{prefix}{digits_fixed}{suffix}"
 
@@ -157,6 +158,27 @@ def _clean_title_lines(lines: Sequence[str]) -> str:
     return f"{kept[0]}: {kept[1]}"
 
 
+def _match_card_type(text: str) -> str:
+    """Fuzzy-recognize Cyberpunk card-type badges (handles OCR glitches like 'LEGENO' -> 'Legend')."""
+    if not text:
+        return ""
+    tokens = re.findall(r"[A-Za-z0-9]+", text.upper())
+    for tok in tokens:
+        if tok in _CARD_TYPES:
+            return tok.title()
+    best_ct = ""
+    best_score = 0.0
+    for tok in tokens:
+        if len(tok) < 4:
+            continue
+        for ct in _CARD_TYPES:
+            sc = fuzz.ratio(tok, ct)
+            if sc > best_score:
+                best_score = sc
+                best_ct = ct
+    return best_ct.title() if best_score >= 75.0 else ""
+
+
 class CyberpunkAdapter(CatalogAdapter):
     game_id = "cyberpunk"
     display_name = "Cyberpunk TCG"
@@ -173,13 +195,13 @@ class CyberpunkAdapter(CatalogAdapter):
         self.use_official_api = use_official_api
 
     def roi_profile(self) -> list[RoiBox]:
-        # Verified across all 4 Cyberpunk TCG layouts (Legend, Unit, Gear, Program)
+        # Verified across all 4 Cyberpunk TCG layouts (standard + full-art Legends, Units, Gears, Programs)
         return [
             RoiBox("type_line", 0.70, 0.02, 0.97, 0.10),
-            RoiBox("legend_title", 0.18, 0.04, 0.80, 0.21),
-            RoiBox("title", 0.04, 0.56, 0.92, 0.725),
+            RoiBox("legend_title", 0.17, 0.068, 0.82, 0.21),
+            RoiBox("title", 0.04, 0.54, 0.92, 0.775),
             RoiBox("side_set", 0.00, 0.75, 0.09, 1.00, rotation_deg=-90.0),
-            RoiBox("corner_num", 0.00, 0.84, 0.22, 1.00, rotation_deg=-45.0),
+            RoiBox("corner_num", 0.028, 0.87, 0.18, 1.00, rotation_deg=-45.0),
         ]
 
     def parse_ocr_lines(
@@ -191,67 +213,64 @@ class CyberpunkAdapter(CatalogAdapter):
         raw_lines = [line.strip() for line in lines if line and line.strip()]
         joined = "\n".join(raw_lines)
 
-        # 1. Card Type (LEGEND / UNIT / GEAR / PROGRAM)
-        card_type = ""
-        type_block = roi_texts.get("type_line", "").strip().upper()
-        for ct in _CARD_TYPES:
-            if ct in type_block:
-                card_type = ct.title()
-                break
+        # 1. Card Type (LEGEND / UNIT / GEAR / PROGRAM — tolerates OCR glitches like LEGENO)
+        card_type = _match_card_type(roi_texts.get("type_line", ""))
         if not card_type:
             for line in raw_lines[:4]:
-                up = line.strip().upper()
-                if up in _CARD_TYPES:
-                    card_type = up.title()
+                card_type = _match_card_type(line)
+                if card_type:
                     break
 
-        # 2. Set code & Collector number (combined serial, then rotated side_set + corner_num ROIs)
+        # 2. Set code & Collector number: prefer dedicated rotated ROIs first so sideways side_set
+        #    artifacts (like misreading diagonal "005b" as "009") never shadow corner_num.
         set_code: str | None = None
         collector_number: str | None = None
         is_beta = False
 
-        serial_sources = [
-            f"{roi_texts.get('side_set', '')} {roi_texts.get('corner_num', '')}".strip(),
-            joined,
-        ]
-        for src in serial_sources:
+        corner_text = roi_texts.get("corner_num", "")
+        if corner_text:
+            corner_clean = _SET_CODE_ONLY_PATTERN.sub(" ", corner_text)
+            m_num = _CORNER_NUM_PATTERN.search(corner_clean)
+            if m_num:
+                if m_num.group(1) is not None and m_num.group(2) is not None:
+                    is_beta = True
+                    collector_number = m_num.group(2).lower()
+                elif m_num.group(3) is not None:
+                    collector_number = m_num.group(3).lower()
+
+        for src in (roi_texts.get("side_set", ""), corner_text):
             if not src:
                 continue
-            m = _SERIAL_PATTERN.search(src)
-            if m:
-                set_code = _normalize_set_code_ocr(m.group(1))
-                if m.group(2) is not None and m.group(3) is not None:
-                    is_beta = True
-                    collector_number = m.group(3).lower()
-                elif m.group(4) is not None:
-                    collector_number = m.group(4).lower()
+            m_set = _SET_CODE_ONLY_PATTERN.search(src)
+            if m_set:
+                set_code = _normalize_set_code_ocr(f"{m_set.group(1)}-{m_set.group(2)}")
                 break
 
+        if not set_code or not collector_number:
+            m = _SERIAL_PATTERN.search(joined)
+            if m:
+                if not set_code:
+                    set_code = _normalize_set_code_ocr(f"{m.group(1)}-{m.group(2)}")
+                if not collector_number:
+                    if m.group(3) is not None and m.group(4) is not None:
+                        is_beta = True
+                        collector_number = m.group(4).lower()
+                    elif m.group(5) is not None:
+                        collector_number = m.group(5).lower()
+
         if not set_code:
-            for src in (roi_texts.get("side_set", ""), roi_texts.get("corner_num", ""), joined):
-                if not src:
-                    continue
-                m_set = _SET_CODE_ONLY_PATTERN.search(src)
-                if m_set:
-                    set_code = _normalize_set_code_ocr(m_set.group(1))
-                    break
+            m_set = _SET_CODE_ONLY_PATTERN.search(joined)
+            if m_set:
+                set_code = _normalize_set_code_ocr(f"{m_set.group(1)}-{m_set.group(2)}")
 
         if not collector_number:
-            # Prefer rotated bottom-left corner ROI where diagonal "011" / "β011" / "005a" lives
-            corner_text = roi_texts.get("corner_num", "")
-            # Strip any "01-WNC" prefix inside corner text so "01" isn't confused
-            corner_clean = _SET_CODE_ONLY_PATTERN.sub(" ", corner_text)
-            for src in (corner_clean, joined):
-                if not src:
-                    continue
-                m_num = _CORNER_NUM_PATTERN.search(src)
-                if m_num:
-                    if m_num.group(1) is not None and m_num.group(2) is not None:
-                        is_beta = True
-                        collector_number = m_num.group(2).lower()
-                    elif m_num.group(3) is not None:
-                        collector_number = m_num.group(3).lower()
-                    break
+            m_num = _CORNER_NUM_PATTERN.search(_SET_CODE_ONLY_PATTERN.sub(" ", joined))
+            if m_num:
+                if m_num.group(1) is not None and m_num.group(2) is not None:
+                    is_beta = True
+                    collector_number = m_num.group(2).lower()
+                elif m_num.group(3) is not None:
+                    collector_number = m_num.group(3).lower()
 
         # 3. Title + optional Subtitle
         title = ""

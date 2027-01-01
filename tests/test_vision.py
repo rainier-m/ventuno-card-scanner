@@ -101,3 +101,25 @@ def test_vision_pipeline_auto_rotates_180_when_upright_ocr_empty():
     assert was_rotated is True
     assert extraction.title_text == "Sol Ring"
     assert extraction.ocr_confidence == pytest.approx(0.96)
+
+
+def test_detect_and_deskew_full_art_colored_card_on_textured_gray_playmat():
+    # Simulate a textured gray Logitech playmat with a full-art red Cyberpunk Legend card (no black border)
+    rng = np.random.default_rng(42)
+    frame = np.full((720, 1280, 3), (168, 162, 158), dtype=np.uint8)
+    noise = rng.integers(-12, 13, size=(720, 1280, 3), dtype=np.int16)
+    frame = np.clip(frame.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+
+    # Full-art crimson/red card rotated horizontally (landscape on mat, aspect ~63:88)
+    x1, y1, cw, ch = 360, 140, 520, 372
+    card_patch = np.full((ch, cw, 3), (42, 36, 172), dtype=np.uint8)  # BGR crimson red
+    # Add colorful interior art gradients so edge detectors don't see a simple monochrome box
+    cv2.circle(card_patch, (260, 180), 110, (120, 95, 220), -1)
+    cv2.rectangle(card_patch, (20, 20), (160, 340), (35, 32, 65), -1)
+    frame[y1 : y1 + ch, x1 : x1 + cw] = card_patch
+
+    detected = detect_and_deskew(frame)
+    assert detected is not None
+    assert detected.warped_bgr.shape == (880, 630, 3)
+    assert abs(detected.aspect_ratio - (63.0 / 88.0)) < 0.06
+    assert 0.15 < detected.area_ratio < 0.30

@@ -183,6 +183,74 @@ def _find_dark_border_card_quad(
     return best_candidate
 
 
+def _find_lab_foreground_card_quad(
+    frame_bgr: np.ndarray,
+    frame_area: float,
+    min_area_ratio: float,
+    max_area_ratio: float,
+    aspect_tolerance: float,
+) -> tuple[float, np.ndarray, float, float] | None:
+    """Segment full-art / colored-border cards from textured playmats via CIELAB distance."""
+    h, w = frame_bgr.shape[:2]
+    lab = cv2.cvtColor(cv2.GaussianBlur(frame_bgr, (7, 7), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    m_x = max(8, int(w * 0.08))
+    m_y = max(8, int(h * 0.08))
+    border_px = np.concatenate(
+        [
+            lab[:, :m_x].reshape(-1, 3),
+            lab[:, w - m_x :].reshape(-1, 3),
+            lab[:m_y, :].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_med = np.median(border_px, axis=0)
+    bg_dist = np.sqrt(
+        (border_px[:, 0] - bg_med[0]) ** 2
+        + 2.0 * (border_px[:, 1] - bg_med[1]) ** 2
+        + 2.0 * (border_px[:, 2] - bg_med[2]) ** 2
+    )
+    bg_mad = float(np.median(bg_dist))
+    dist = np.sqrt(
+        (lab[:, :, 0] - bg_med[0]) ** 2
+        + 2.0 * (lab[:, :, 1] - bg_med[1]) ** 2
+        + 2.0 * (lab[:, :, 2] - bg_med[2]) ** 2
+    )
+    thresh = max(24.0, bg_mad * 4.5 + 10.0)
+    mask = (dist > thresh).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)),
+        iterations=1,
+    )
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11)),
+        iterations=2,
+    )
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    best_candidate: tuple[float, np.ndarray, float, float] | None = None
+    for cnt in sorted(contours, key=cv2.contourArea, reverse=True)[:6]:
+        cand = _quad_from_contour(
+            cnt,
+            frame_area,
+            min_area_ratio,
+            max_area_ratio,
+            aspect_tolerance,
+            min_extent=0.80,
+            use_hull=True,
+            prefer_min_area_rect=True,
+        )
+        if cand is not None and (best_candidate is None or cand[0] > best_candidate[0]):
+            best_candidate = cand
+    return best_candidate
+
+
 def detect_and_deskew(
     frame_bgr: np.ndarray,
     target_size: tuple[int, int] = (630, 880),
@@ -218,6 +286,12 @@ def detect_and_deskew(
         color_edges = cv2.bitwise_or(e_l, cv2.bitwise_or(e_a, e_b))
         best_candidate = _find_best_card_quad(
             color_edges, frame_area, min_area_ratio, max_area_ratio, aspect_tolerance
+        )
+
+    # Pass 4: CIELAB background-distance segmentation for full-art / colored-border cards
+    if best_candidate is None:
+        best_candidate = _find_lab_foreground_card_quad(
+            frame_bgr, frame_area, min_area_ratio, max_area_ratio, aspect_tolerance
         )
 
     if best_candidate is None:

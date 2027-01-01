@@ -39,8 +39,15 @@ class VisionPipeline:
             return cv2.rotate(crop, cv2.ROTATE_180)
         if rot != 0.0:
             ch, cw = crop.shape[:2]
-            mat = cv2.getRotationMatrix2D((cw / 2.0, ch / 2.0), rot, 1.0)
-            return cv2.warpAffine(crop, mat, (cw, ch), borderValue=(255, 255, 255))
+            cx, cy = cw / 2.0, ch / 2.0
+            mat = cv2.getRotationMatrix2D((cx, cy), rot, 1.0)
+            cos_v = abs(mat[0, 0])
+            sin_v = abs(mat[0, 1])
+            new_w = int(round(ch * sin_v + cw * cos_v))
+            new_h = int(round(ch * cos_v + cw * sin_v))
+            mat[0, 2] += (new_w / 2.0) - cx
+            mat[1, 2] += (new_h / 2.0) - cy
+            return cv2.warpAffine(crop, mat, (new_w, new_h), borderMode=cv2.BORDER_REPLICATE)
         return crop
 
     def _run_ocr_on_card(

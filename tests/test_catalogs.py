@@ -297,6 +297,35 @@ def test_cyberpunk_official_netdeck_sync_and_roi_parsing_retail_vs_beta(tmp_data
     assert res_beta.matched_card is not None
     assert res_beta.matched_card.printing_id == "975957a0-beta-011"
 
+    # Fuzzy Legend badge ("LEGENO"), split-line set ("MS01\nWNC(A)"), WNG glitch, and corner priority over side noise
+    ext_legend = adapter.parse_ocr_lines(
+        lines=["LEGENO", "V", "STREETKID", "MSOI-WNGIAJ", "009", "005b"],
+        roi_texts={
+            "type_line": "LEGENO",
+            "legend_title": "V\nSTREETKID",
+            "title": "NIGE",
+            "side_set": "MSOI-WNGIAJ\n009",
+            "corner_num": "005b",
+        },
+    )
+    assert ext_legend.type_line == "Legend"
+    assert ext_legend.title_text == "V: STREETKID"
+    assert ext_legend.set_code == "MS01-WNC"
+    assert ext_legend.collector_number == "005b"
+
+    ext_split = adapter.parse_ocr_lines(
+        lines=["UNIT", "SCREW", "LOVELORN FOOL", "MS01", "WNC(A)"],
+        roi_texts={
+            "type_line": "UNIT",
+            "title": "SCREW\nLOVELORN FOOL\nGANGER",
+            "side_set": "MS01\nWNC(A)",
+            "corner_num": "018",
+        },
+    )
+    assert ext_split.title_text == "SCREW: LOVELORN FOOL"
+    assert ext_split.set_code == "MS01-WNC"
+    assert ext_split.collector_number == "018"
+
 
 def test_cyberpunk_adapter_ocr_normalizes_beta_prefix_and_serials():
     adapter = CyberpunkAdapter()
