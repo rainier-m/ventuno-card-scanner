@@ -203,7 +203,7 @@ def test_resolve_review_auto_saves_lossless_training_bundle_and_cleans_temp_raw(
 
 
 def test_save_scan_as_training_sample_uses_cached_full_raw_frame(tmp_path: Path):
-    app, _, _, _ = _build_test_app(
+    app, _, _, cfg = _build_test_app(
         tmp_path,
         ocr_lines=[("Thalia, the Survivor", 0.99)],
     )
@@ -212,8 +212,11 @@ def test_save_scan_as_training_sample_uses_cached_full_raw_frame(tmp_path: Path)
     trig = client.post("/api/scan/trigger").json()
     assert trig["decision"] == "auto_accept"
     scan = trig["scan"]
-    assert scan["image_path"].endswith(".png")
+    # By default accepted scans use online artwork and do not bloat data/scans/
+    assert scan["image_path"] is None
+    assert not cfg.scans_dir.exists() or list(cfg.scans_dir.iterdir()) == []
 
+    # Save Sample still captures the lossless bundle from the in-memory cached raw frame + crop
     resp = client.post(f"/api/collection/{scan['id']}/save-sample")
     assert resp.status_code == 200
     data = resp.json()

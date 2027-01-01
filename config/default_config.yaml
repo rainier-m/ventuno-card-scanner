@@ -5,6 +5,7 @@ forwarded_allow_ips: "127.0.0.1,::1"
 data_dir: "data"
 active_game: "mtg"
 auto_scan: false
+save_accepted_scan_images: false
 
 camera:
   backend: "auto" # auto | v4l2 | opencv | replay

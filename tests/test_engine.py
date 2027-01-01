@@ -99,7 +99,12 @@ class _StaticOcr:
 
 
 def test_scanner_engine_micro_retries_blurry_frame_and_persists_scan(tmp_data_dir: Path):
-    cfg = AppConfig(data_dir=tmp_data_dir, active_game="mtg", auto_scan=False)
+    cfg = AppConfig(
+        data_dir=tmp_data_dir,
+        active_game="mtg",
+        auto_scan=False,
+        save_accepted_scan_images=True,
+    )
     cfg.trigger.retry_delay_ms = 0
     catalog_db = CatalogDB(cfg.catalog_db_path)
     collection_db = CollectionDB(cfg.collection_db_path)

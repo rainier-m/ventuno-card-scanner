@@ -209,6 +209,30 @@ class CatalogDB:
             ).fetchone()
             return self._row_to_card(row) if row else None
 
+    def get_image_uris(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        unique = list({(g, p) for g, p in pairs if g and p})
+        if not unique:
+            return {}
+        out: dict[tuple[str, str], str] = {}
+        with self._lock:
+            # Query in batches of 200 to stay well under SQLite variable limits
+            for i in range(0, len(unique), 200):
+                chunk = unique[i : i + 200]
+                cond = " OR ".join("(game_id = ? AND printing_id = ?)" for _ in chunk)
+                params: list[str] = []
+                for g, p in chunk:
+                    params.extend([g, p])
+                rows = self._conn.execute(
+                    f"SELECT game_id, printing_id, image_uri FROM cards WHERE image_uri IS NOT NULL AND ({cond})",
+                    params,
+                ).fetchall()
+                for r in rows:
+                    if r["image_uri"]:
+                        out[(r["game_id"], r["printing_id"])] = str(r["image_uri"])
+        return out
+
     def get_printings_by_name(self, game_id: str, name: str) -> list[CardRecord]:
         with self._lock:
             rows = self._conn.execute(

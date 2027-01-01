@@ -98,6 +98,7 @@ class ScannerEngine:
         self._last_diagnostics: dict | None = None
         self._last_scan_id: int | None = None
         self._last_scan_raw_frame: np.ndarray | None = None
+        self._last_scan_crop_bgr: np.ndarray | None = None
         self._camera_restarts: int = 0
         self._last_error: str | None = None
         self._latest_metrics: dict[str, float | bool | int | str | None] = {
@@ -842,20 +843,24 @@ class ScannerEngine:
 
     def save_training_sample_for_scan(self, scan: ScanRecord) -> Path | None:
         raw_img: np.ndarray | None = None
+        crop_img: np.ndarray | None = None
         with self._lock:
-            if self._last_scan_id is not None and self._last_scan_id == scan.id and self._last_scan_raw_frame is not None:
-                raw_img = self._last_scan_raw_frame.copy()
+            if self._last_scan_id is not None and self._last_scan_id == scan.id:
+                if self._last_scan_raw_frame is not None:
+                    raw_img = self._last_scan_raw_frame.copy()
+                if self._last_scan_crop_bgr is not None:
+                    crop_img = self._last_scan_crop_bgr.copy()
 
         scans_root = self.config.scans_dir.resolve()
-        crop_img: np.ndarray | None = None
         if scan.image_path:
             if raw_img is None:
                 raw_path = self._raw_companion_path(scan.image_path)
                 if raw_path is not None and raw_path.exists() and raw_path.parent == scans_root:
                     raw_img = cv2.imread(str(raw_path))
-            crop_path = (scans_root / Path(scan.image_path).name).resolve()
-            if crop_path.exists() and crop_path.parent == scans_root:
-                crop_img = cv2.imread(str(crop_path))
+            if crop_img is None:
+                crop_path = (scans_root / Path(scan.image_path).name).resolve()
+                if crop_path.exists() and crop_path.parent == scans_root:
+                    crop_img = cv2.imread(str(crop_path))
 
         primary_frame = raw_img if raw_img is not None else crop_img
         if primary_frame is None:
@@ -877,6 +882,64 @@ class ScannerEngine:
                 "scan_confidence": scan.confidence,
             },
         )
+
+    def get_scans_storage_stats(self) -> dict:
+        scans_root = self.config.scans_dir
+        if not scans_root.exists():
+            return {"file_count": 0, "total_mb": 0.0, "prunable_count": 0, "prunable_mb": 0.0}
+        pending_files: set[str] = set()
+        for r in self.collection_db.list_review_items("pending"):
+            if r.image_path:
+                name = Path(r.image_path).name
+                pending_files.add(name)
+                pending_files.add(f"{Path(name).stem}_raw.png")
+        total_count = 0
+        total_bytes = 0
+        prunable_count = 0
+        prunable_bytes = 0
+        for p in scans_root.iterdir():
+            if not p.is_file():
+                continue
+            sz = p.stat().st_size
+            total_count += 1
+            total_bytes += sz
+            if p.name not in pending_files:
+                prunable_count += 1
+                prunable_bytes += sz
+        return {
+            "file_count": total_count,
+            "total_mb": round(total_bytes / (1024 * 1024), 2),
+            "prunable_count": prunable_count,
+            "prunable_mb": round(prunable_bytes / (1024 * 1024), 2),
+        }
+
+    def prune_scan_images(self) -> dict:
+        """Delete local webcam scan images not needed by pending Review Queue items."""
+        scans_root = self.config.scans_dir
+        if not scans_root.exists():
+            return {"deleted_files": 0, "freed_mb": 0.0}
+        pending_files: set[str] = set()
+        for r in self.collection_db.list_review_items("pending"):
+            if r.image_path:
+                name = Path(r.image_path).name
+                pending_files.add(name)
+                pending_files.add(f"{Path(name).stem}_raw.png")
+        deleted_files = 0
+        freed_bytes = 0
+        for p in list(scans_root.iterdir()):
+            if not p.is_file() or p.name in pending_files:
+                continue
+            try:
+                sz = p.stat().st_size
+                p.unlink()
+                deleted_files += 1
+                freed_bytes += sz
+            except OSError:
+                continue
+        return {
+            "deleted_files": deleted_files,
+            "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+        }
 
     def trigger_manual_scan(self, game_id: str | None = None) -> dict:
         frames: list[np.ndarray] = []
@@ -965,7 +1028,11 @@ class ScannerEngine:
 
         if match_res.decision == "auto_accept" and match_res.matched_card is not None:
             card = match_res.matched_card
-            crop_name = self._save_crop(detected.warped_bgr, "scan")
+            crop_name = (
+                self._save_crop(detected.warped_bgr, "scan")
+                if self.config.save_accepted_scan_images
+                else None
+            )
             diag = self._build_diagnostics(detected, match_res, was_rotated, crop_name=crop_name)
             diag["burst_frames_used"] = burst_used
             with self._lock:
@@ -989,12 +1056,17 @@ class ScannerEngine:
             with self._lock:
                 self._last_scan_id = scan.id
                 self._last_scan_raw_frame = best_raw_frame.copy()
+                self._last_scan_crop_bgr = detected.warped_bgr.copy()
             if self.feeder is not None:
                 self.feeder.acknowledge_scan("auto_accept")
+            scan_dict = scan.model_dump()
+            if card.image_uri:
+                scan_dict["online_image_url"] = card.image_uri
+                scan_dict["online_image_large_url"] = card.image_uri.replace("/small/", "/normal/")
             payload = {
                 "type": "scan_accepted",
                 "decision": "auto_accept",
-                "scan": scan.model_dump(),
+                "scan": scan_dict,
                 "diagnostics": diag,
             }
             self._emit(payload)

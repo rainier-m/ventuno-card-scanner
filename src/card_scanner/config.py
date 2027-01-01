@@ -45,6 +45,7 @@ class AppConfig(BaseModel):
     data_dir: Path = Path("data")
     active_game: str = "mtg"
     auto_scan: bool = False
+    save_accepted_scan_images: bool = False
     pokewallet_api_key: SecretStr | None = None
     camera: CameraConfig = Field(default_factory=CameraConfig)
     trigger: TriggerConfig = Field(default_factory=TriggerConfig)

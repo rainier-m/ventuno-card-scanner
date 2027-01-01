@@ -140,6 +140,21 @@ def build_router(
 ) -> APIRouter:
     router = APIRouter()
 
+    def _enrich_records(records: list[dict]) -> list[dict]:
+        if not records:
+            return records
+        pairs = [(r.get("game_id", ""), r.get("printing_id", "")) for r in records]
+        uris = engine.catalog_db.get_image_uris(pairs)
+        for r in records:
+            uri = uris.get((r.get("game_id", ""), r.get("printing_id", "")))
+            if uri:
+                r["online_image_url"] = uri
+                r["online_image_large_url"] = uri.replace("/small/", "/normal/")
+        return records
+
+    def _enrich_one(record: dict) -> dict:
+        return _enrich_records([record])[0]
+
     @router.get("/api/status")
     def get_status() -> dict:
         summary = engine.collection_db.collection_summary(engine.active_session_id)
@@ -165,6 +180,7 @@ def build_router(
             "last_diagnostics": engine.get_last_diagnostics(),
             "latest_pending_review": latest_review,
             "staged_frame": engine.get_staged_info(),
+            "scans_storage": engine.get_scans_storage_stats(),
         }
 
     @router.get("/api/diagnostics")
@@ -257,7 +273,7 @@ def build_router(
             session_id=session_id, game_id=game_id, search=search, limit=limit
         )
         summary = engine.collection_db.collection_summary(session_id)
-        return {"items": [s.model_dump() for s in scans], "summary": summary}
+        return {"items": _enrich_records([s.model_dump() for s in scans]), "summary": summary}
 
     @router.patch("/api/collection/{scan_id}")
     def patch_scan(scan_id: int, body: ScanPatch) -> dict:
@@ -266,7 +282,7 @@ def build_router(
         )
         if updated is None:
             raise HTTPException(status_code=404, detail="Scan not found")
-        return updated.model_dump()
+        return _enrich_one(updated.model_dump())
 
     @router.delete("/api/collection/{scan_id}")
     def delete_scan(scan_id: int) -> dict:
@@ -328,10 +344,11 @@ def build_router(
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Selected binder not found")
-        ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": updated.model_dump()})
-        result = updated.model_dump()
+        enriched = _enrich_one(updated.model_dump())
+        ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": enriched})
+        result = dict(enriched)
         result["training_sample_saved"] = sample_path is not None
-        result["binder_item"] = binder_item.model_dump() if binder_item is not None else None
+        result["binder_item"] = _enrich_one(binder_item.model_dump()) if binder_item is not None else None
         return result
 
     @router.post("/api/collection/{scan_id}/reopen-review")
@@ -386,11 +403,12 @@ def build_router(
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Selected binder not found")
-        ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": scan.model_dump()})
-        result = scan.model_dump()
+        enriched = _enrich_one(scan.model_dump())
+        ws_hub.broadcast_threadsafe({"type": "scan_accepted", "scan": enriched})
+        result = dict(enriched)
         result["training_sample_saved"] = sample_path is not None
         result["training_sample_path"] = str(sample_path) if sample_path else None
-        result["binder_item"] = binder_item.model_dump() if binder_item is not None else None
+        result["binder_item"] = _enrich_one(binder_item.model_dump()) if binder_item is not None else None
         return result
 
     @router.post("/api/review/{review_id}/discard")
@@ -583,7 +601,7 @@ def build_router(
         )
         return {
             "binder": binder.model_dump(),
-            "items": [it.model_dump() for it in items],
+            "items": _enrich_records([it.model_dump() for it in items]),
         }
 
     @router.post("/api/binders/{binder_id}/items/from-scan")
@@ -603,7 +621,7 @@ def build_router(
             raise HTTPException(status_code=404, detail="Binder not found")
         binder = engine.collection_db.get_binder(binder_id)
         return {
-            "item": item.model_dump(),
+            "item": _enrich_one(item.model_dump()),
             "binder": binder.model_dump() if binder else None,
             "total_binder_cards": engine.collection_db.total_binder_cards(),
         }
@@ -625,7 +643,7 @@ def build_router(
             raise HTTPException(status_code=404, detail="Binder not found")
         binder = engine.collection_db.get_binder(binder_id)
         return {
-            "item": item.model_dump(),
+            "item": _enrich_one(item.model_dump()),
             "binder": binder.model_dump() if binder else None,
             "total_binder_cards": engine.collection_db.total_binder_cards(),
         }
@@ -640,7 +658,7 @@ def build_router(
         )
         if updated is None:
             raise HTTPException(status_code=404, detail="Binder item not found")
-        return updated.model_dump()
+        return _enrich_one(updated.model_dump())
 
     @router.post("/api/binders/items/{item_id}/move")
     def move_binder_item(item_id: int, body: BinderItemMoveBody) -> dict:
@@ -650,7 +668,7 @@ def build_router(
             raise HTTPException(status_code=404, detail="Target binder not found")
         if moved is None:
             raise HTTPException(status_code=404, detail="Binder item not found")
-        return moved.model_dump()
+        return _enrich_one(moved.model_dump())
 
     @router.delete("/api/binders/items/{item_id}")
     def delete_binder_item(item_id: int) -> dict:
@@ -731,6 +749,16 @@ def build_router(
             media_type="text/markdown",
             headers={"Content-Disposition": 'attachment; filename="scanned_collection.md"'},
         )
+
+    @router.get("/api/storage/scans")
+    def get_scans_storage() -> dict:
+        return engine.get_scans_storage_stats()
+
+    @router.post("/api/storage/prune-scans")
+    def prune_local_scans() -> dict:
+        res = engine.prune_scan_images()
+        res["scans_storage"] = engine.get_scans_storage_stats()
+        return res
 
     @router.get("/api/scans/{filename}")
     def get_scan_image(filename: str) -> FileResponse:

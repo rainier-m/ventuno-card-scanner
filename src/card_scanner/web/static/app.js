@@ -155,6 +155,16 @@
     $("diag-box").textContent = lines.join("\n");
   }
 
+  function cardImageUrl(item, highRes = false) {
+    if (!item) return "";
+    if (highRes && item.online_image_large_url) return item.online_image_large_url;
+    if (item.online_image_url) {
+      return highRes ? item.online_image_url.replace("/small/", "/normal/") : item.online_image_url;
+    }
+    if (item.image_path) return `/api/scans/${encodeURIComponent(item.image_path)}`;
+    return "";
+  }
+
   function renderLastScan(scan) {
     state.lastScan = scan;
     state.lastReview = null;
@@ -167,8 +177,9 @@
     $("last-confidence").textContent = `Accepted · ${Math.round((scan.confidence || 0) * 100)}%`;
     $("last-confidence").className = "pill ok";
     $("last-finish-select").value = scan.finish || "nonfoil";
-    if (scan.image_path) {
-      $("last-scan-img").src = `/api/scans/${encodeURIComponent(scan.image_path)}`;
+    const imgUrl = cardImageUrl(scan, true);
+    if (imgUrl) {
+      $("last-scan-img").src = imgUrl;
     }
   }
 
@@ -367,6 +378,19 @@
       tsBadge.textContent = ts.installed ? "Not Connected" : "Not Installed";
       tsBadge.className = "pill";
       tsCopy.classList.add("hidden");
+    }
+
+    const stg = data.scans_storage;
+    if (stg && $("storage-badge")) {
+      $("storage-badge").textContent = `${stg.file_count} files · ${stg.total_mb} MB`;
+      if ($("storage-info")) {
+        $("storage-info").textContent = stg.prunable_count > 0
+          ? `${stg.prunable_count} old local scan file(s) (${stg.prunable_mb} MB) can be safely pruned — accepted cards use online artwork instead.`
+          : "Local scan cache is clean — accepted cards use online artwork (Scryfall/catalog) with zero extra disk usage.";
+      }
+      if ($("prune-scans-btn")) {
+        $("prune-scans-btn").disabled = stg.prunable_count === 0;
+      }
     }
 
     if (data.last_diagnostics) {
@@ -618,9 +642,10 @@
       // Visual Binder Slot
       const slot = document.createElement("div");
       slot.className = "binder-slot";
-      const imgHtml = it.image_path
-        ? `<img src="/api/scans/${encodeURIComponent(it.image_path)}" alt="${escapeHtml(it.name)}" />`
-        : `<div class="empty-state" style="padding:20px;text-align:center;">No scan crop</div>`;
+      const slotImgUrl = cardImageUrl(it, true);
+      const imgHtml = slotImgUrl
+        ? `<img src="${escapeHtml(slotImgUrl)}" alt="${escapeHtml(it.name)}" loading="lazy" />`
+        : `<div class="empty-state" style="padding:20px;text-align:center;">No card image</div>`;
       const finishBadge = it.finish && it.finish !== "nonfoil"
         ? `<span class="binder-finish-badge">${escapeHtml(it.finish)}</span>`
         : "";
@@ -726,10 +751,10 @@
     $("bitem-finish").value = item.finish || "nonfoil";
     $("bitem-notes").value = item.notes || "";
 
-    if (item.image_path) {
-      const url = `/api/scans/${encodeURIComponent(item.image_path)}`;
-      $("bitem-img").src = url;
-      $("bitem-img-link").href = url;
+    const itemImgUrl = cardImageUrl(item, true);
+    if (itemImgUrl) {
+      $("bitem-img").src = itemImgUrl;
+      $("bitem-img-link").href = itemImgUrl;
       $("bitem-img-link").classList.remove("hidden");
       $("bitem-no-img").classList.add("hidden");
     } else {
@@ -824,8 +849,10 @@
 
     items.forEach((s, idx) => {
       const tr = document.createElement("tr");
-      const thumbHtml = s.image_path
-        ? `<a href="/api/scans/${encodeURIComponent(s.image_path)}" target="_blank" rel="noopener"><img class="col-thumb" src="/api/scans/${encodeURIComponent(s.image_path)}" alt="${escapeHtml(s.name)}" loading="lazy" /></a>`
+      const thumbUrl = cardImageUrl(s, false);
+      const fullUrl = cardImageUrl(s, true);
+      const thumbHtml = thumbUrl
+        ? `<a href="${escapeHtml(fullUrl)}" target="_blank" rel="noopener"><img class="col-thumb" src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(s.name)}" loading="lazy" /></a>`
         : "";
       const qtyTag = s.quantity > 1 ? ` <span class="pill">×${escapeHtml(s.quantity)}</span>` : "";
       tr.innerHTML = `
@@ -1181,8 +1208,11 @@
     $("reassign-current-meta").textContent = `Currently: ${(scan.game_id || "").toUpperCase()} · ${(scan.set_code || "").toUpperCase()} #${scan.collector_number || "—"} (${scan.finish || "nonfoil"})`;
     $("reassign-game").value = scan.game_id || "mtg";
     $("reassign-finish").value = scan.finish || "nonfoil";
-    if (scan.image_path) {
-      $("reassign-img").src = `/api/scans/${encodeURIComponent(scan.image_path)}`;
+    const prevUrl = scan.image_path
+      ? `/api/scans/${encodeURIComponent(scan.image_path)}`
+      : cardImageUrl(scan, true);
+    if (prevUrl) {
+      $("reassign-img").src = prevUrl;
       $("reassign-img").classList.remove("hidden");
     } else {
       $("reassign-img").classList.add("hidden");
@@ -1623,6 +1653,17 @@
   $("save-profile-btn").addEventListener("click", async () => {
     const res = await api("/api/camera/profile/save", { method: "POST" });
     showToast(`Saved camera profile to ${res.path}`);
+  });
+
+  $("prune-scans-btn").addEventListener("click", async () => {
+    if (!confirm("Delete old local webcam scan images from data/scans/? (Pending Review photos and Calibration samples are kept, and accepted cards use online artwork.)")) return;
+    try {
+      const res = await api("/api/storage/prune-scans", { method: "POST" });
+      showToast(`Pruned ${res.deleted_files} file(s), freed ${res.freed_mb} MB`);
+      refreshStatus();
+    } catch (err) {
+      showToast("Prune failed: " + err.message);
+    }
   });
 
   $("ts-copy-btn").addEventListener("click", async () => {

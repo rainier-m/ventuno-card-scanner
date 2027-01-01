@@ -159,6 +159,10 @@ def test_guided_framing_ui_elements_present():
     assert 'id="col-dedup-btn"' in html
     assert 'id="col-clear-older-btn"' in html
     assert 'id="col-sort"' in html
+    assert 'id="storage-badge"' in html
+    assert 'id="prune-scans-btn"' in html
+    assert "cardImageUrl" in js
+    assert "/api/storage/prune-scans" in js
     css = Path("src/card_scanner/web/static/styles.css").read_text(encoding="utf-8")
     assert "width: 94%;" in css
     assert "min-width: 800px;" in css
@@ -243,3 +247,108 @@ def test_collection_bulk_delete_deduplicate_clear_older_and_bulk_binder(tmp_path
     bdel = client.post("/api/collection/bulk-delete", json={"ids": [s_today.id]}).json()
     assert bdel["deleted"] == 1
     assert client.get("/api/collection").json()["items"] == []
+
+
+def test_online_card_artwork_enrichment_zero_disk_bloat_and_prune_storage(tmp_path: Path):
+    from card_scanner.models import ReviewItem
+
+    assert AppConfig().save_accepted_scan_images is False
+    loaded = AppConfig.load(Path("config/default_config.yaml"))
+    assert loaded.save_accepted_scan_images is False
+
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    cfg.trigger.retry_delay_ms = 0
+    cfg.trigger.burst_frames = 2
+    cfg.matching.lazy_thumb_cache = False
+    cfg.matching.min_sharpness = 5.0
+
+    small_uri = "https://cards.scryfall.io/small/front/a/b/ab123.jpg"
+    expected_large = "https://cards.scryfall.io/normal/front/a/b/ab123.jpg"
+
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-45",
+                name="Undulating Witness",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="45",
+                price_usd=0.08,
+                image_uri=small_uri,
+            )
+        ]
+    )
+    collection_db = CollectionDB(cfg.collection_db_path)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[_make_centered_card_frame()]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry([MagicAdapter()]),
+        VisionPipeline(ocr_backend=_StubOcr()),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False), min_sharpness=5.0),
+    )
+    client = TestClient(create_app(engine, cfg, start_engine=False))
+
+    # 1. Accepted scan returns online artwork URLs and writes 0 PNGs to data/scans/
+    trig = client.post("/api/scan/trigger").json()
+    assert trig["decision"] == "auto_accept"
+    scan = trig["scan"]
+    assert scan["image_path"] is None
+    assert scan["online_image_url"] == small_uri
+    assert scan["online_image_large_url"] == expected_large
+    assert not cfg.scans_dir.exists() or list(cfg.scans_dir.iterdir()) == []
+
+    # 2. Collection & Binder items are both enriched with online artwork URLs
+    col_items = client.get("/api/collection").json()["items"]
+    assert len(col_items) == 1
+    assert col_items[0]["online_image_url"] == small_uri
+    assert col_items[0]["online_image_large_url"] == expected_large
+
+    binder = client.get("/api/binders").json()["binders"][0]
+    add_b = client.post(
+        f"/api/binders/{binder['id']}/items/from-scan",
+        json={"scan_id": scan["id"], "quantity": 1},
+    ).json()
+    assert add_b["item"]["online_image_url"] == small_uri
+    assert add_b["item"]["online_image_large_url"] == expected_large
+
+    b_items = client.get(f"/api/binders/{binder['id']}/items").json()["items"]
+    assert b_items[0]["online_image_url"] == small_uri
+    assert b_items[0]["online_image_large_url"] == expected_large
+
+    # 3. Pruning removes old local scan_*.png files while preserving pending review crop + raw companion
+    cfg.scans_dir.mkdir(parents=True, exist_ok=True)
+    old_scan_1 = cfg.scans_dir / "scan_111_aaa.png"
+    old_scan_2 = cfg.scans_dir / "scan_222_bbb.png"
+    pending_crop = cfg.scans_dir / "review_333_ccc.png"
+    pending_raw = cfg.scans_dir / "review_333_ccc_raw.png"
+    for p in (old_scan_1, old_scan_2, pending_crop, pending_raw):
+        p.write_bytes(b"x" * 2048)
+
+    collection_db.add_review_item(
+        ReviewItem(
+            session_id=engine.active_session_id,
+            game_id="mtg",
+            reason="low_confidence",
+            raw_ocr_text="??",
+            confidence=0.2,
+            image_path=pending_crop.name,
+            candidates=[],
+        )
+    )
+
+    stats = client.get("/api/storage/scans").json()
+    assert stats["file_count"] == 4
+    assert stats["prunable_count"] == 2
+
+    pruned = client.post("/api/storage/prune-scans").json()
+    assert pruned["deleted_files"] == 2
+    assert not old_scan_1.exists()
+    assert not old_scan_2.exists()
+    assert pending_crop.exists()
+    assert pending_raw.exists()
+    assert pruned["scans_storage"]["file_count"] == 2
+    assert pruned["scans_storage"]["prunable_count"] == 0
