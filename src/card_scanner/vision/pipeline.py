@@ -98,6 +98,60 @@ class VisionPipeline:
         extraction, _ = self._run_ocr_on_card(warped_bgr, adapter, allow_full_fallback=True)
         return extraction
 
+    def orient_card_upright(
+        self,
+        warped_bgr: np.ndarray,
+        adapter: CatalogAdapter,
+    ) -> tuple[np.ndarray, bool]:
+        """Fast lightweight check to ensure a deskewed card has its top at the top of the image."""
+        profile = {box.name: box for box in adapter.roi_profile()}
+
+        def _probe_score(img: np.ndarray) -> tuple[int, float, int]:
+            enh = self.preprocess_for_ocr(img)
+            # Cyberpunk has a dedicated top-right card-type badge (LEGEND / UNIT / GEAR / PROGRAM)
+            if adapter.game_id == "cyberpunk" and "type_line" in profile:
+                t_pairs = self.ocr_backend.extract_lines(self.crop_roi(enh, profile["type_line"]))
+                t_text = " ".join(t for t, _ in t_pairs).strip()
+                t_conf = max((c for _, c in t_pairs), default=0.0)
+                parsed = adapter.parse_ocr_lines([t_text] if t_text else [], roi_texts={"type_line": t_text})
+                if parsed.type_line:
+                    return (2, float(t_conf), len(t_text))
+                # Fallback: check title + legend_title boxes
+                best_c = 0.0
+                best_len = 0
+                for key in ("legend_title", "title"):
+                    if key in profile:
+                        pairs = self.ocr_backend.extract_lines(self.crop_roi(enh, profile[key]))
+                        txt = " ".join(t for t, _ in pairs).strip()
+                        letters = sum(1 for ch in txt if ch.isalpha())
+                        if letters >= 3:
+                            conf = sum(c for _, c in pairs) / len(pairs)
+                            if (conf, letters) > (best_c, best_len):
+                                best_c, best_len = float(conf), letters
+                return (1 if best_len >= 3 else 0, best_c, best_len)
+
+            # MTG / Sorcery / general: probe title ROI
+            if "title" in profile:
+                pairs = self.ocr_backend.extract_lines(self.crop_roi(enh, profile["title"]))
+                txt = " ".join(t for t, _ in pairs).strip()
+                letters = sum(1 for ch in txt if ch.isalpha())
+                conf = (sum(c for _, c in pairs) / len(pairs)) if pairs else 0.0
+                return (1 if letters >= 3 else 0, float(conf), letters)
+            return (0, 0.0, 0)
+
+        s0 = _probe_score(warped_bgr)
+        # Fast exit when 0-deg already reads a strong upright badge/title (zero extra latency!)
+        if adapter.game_id == "cyberpunk" and s0[0] >= 2:
+            return warped_bgr, False
+        if adapter.game_id != "cyberpunk" and s0[0] >= 1 and s0[1] >= 0.72:
+            return warped_bgr, False
+
+        rot = cv2.rotate(warped_bgr, cv2.ROTATE_180)
+        s180 = _probe_score(rot)
+        if s180 > s0:
+            return rot, True
+        return warped_bgr, False
+
     def analyze_frame(
         self,
         frame_bgr: np.ndarray,

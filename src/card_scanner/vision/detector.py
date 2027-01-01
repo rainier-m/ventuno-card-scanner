@@ -46,8 +46,8 @@ def _order_quad_points(pts: np.ndarray) -> np.ndarray:
     top_w = float(np.linalg.norm(tr - tl))
     left_h = float(np.linalg.norm(bl - tl))
     if top_w > left_h:
-        # Rotate points 90 degrees so long side becomes height
-        ordered = np.array([bl, tl, tr, br], dtype=np.float32)
+        # Rotate points 90 deg CCW so the right edge (typical card top on desk) maps to top
+        ordered = np.array([tr, br, bl, tl], dtype=np.float32)
     return ordered
 
 

@@ -123,3 +123,31 @@ def test_detect_and_deskew_full_art_colored_card_on_textured_gray_playmat():
     assert detected.warped_bgr.shape == (880, 630, 3)
     assert abs(detected.aspect_ratio - (63.0 / 88.0)) < 0.06
     assert 0.15 < detected.area_ratio < 0.30
+
+
+def test_orient_card_upright_flips_upside_down_cyberpunk_and_mtg_cards():
+    from card_scanner.catalogs.cyberpunk import CyberpunkAdapter
+
+    # Synthetic card whose top-half is darker (luma=60) and bottom-half is brighter (luma=200)
+    upright = np.zeros((880, 630, 3), dtype=np.uint8)
+    upright[:440, :] = 60
+    upright[440:, :] = 200
+    upside_down = cv2.rotate(upright, cv2.ROTATE_180)
+
+    class _TopOnlyCyberpunkOcr:
+        def extract_lines(self, image_bgr: np.ndarray) -> list[tuple[str, float]]:
+            # Top-right type_line ROI sits in the darker top half when upright
+            if float(np.mean(image_bgr)) < 120:
+                return [("LEGEND", 0.98)]
+            return []
+
+    pipe = VisionPipeline(ocr_backend=_TopOnlyCyberpunkOcr())
+    cpk = CyberpunkAdapter()
+
+    fixed, flipped = pipe.orient_card_upright(upside_down, cpk)
+    assert flipped is True
+    assert float(np.mean(fixed[:440, :])) < 120
+
+    same, flipped2 = pipe.orient_card_upright(upright, cpk)
+    assert flipped2 is False
+    assert float(np.mean(same[:440, :])) < 120

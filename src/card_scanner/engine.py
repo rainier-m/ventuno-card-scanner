@@ -459,6 +459,22 @@ class ScannerEngine:
                 "message": "No 63x88mm card detected — center the card inside the framing brackets and try again.",
             }
 
+        # Auto-orient upright so the top of the card always faces the top of the page
+        with self._lock:
+            gid = self.active_game
+        orient_gid = gid if gid in self.registry.all_ids() else "mtg"
+        oriented_bgr, _ = self.vision.orient_card_upright(
+            detected.warped_bgr, self.registry.get(orient_gid)
+        )
+        detected = DetectedCard(
+            contour=detected.contour,
+            warped_bgr=oriented_bgr,
+            aspect_ratio=detected.aspect_ratio,
+            area_ratio=detected.area_ratio,
+            sharpness=detected.sharpness,
+            glare_pct=detected.glare_pct,
+        )
+
         edge_warn = self._is_near_frame_edge(raw_frame, detected.contour)
         warnings: list[str] = []
         if edge_warn:
@@ -573,10 +589,19 @@ class ScannerEngine:
                 )
                 rot_ext = self.vision.ocr_warped_card(rot_bgr, adapter)
                 rot_res = self.matcher.match(gid, rot_ext, detected=rot_det)
-                if (rot_res.decision == "auto_accept", rot_res.confidence) > (
+                rank_rot = (
+                    rot_res.decision == "auto_accept",
+                    rot_res.confidence,
+                    bool(rot_ext.type_line),
+                    rot_ext.ocr_confidence,
+                )
+                rank_cur = (
                     res.decision == "auto_accept",
                     res.confidence,
-                ):
+                    bool(ext.type_line),
+                    ext.ocr_confidence,
+                )
+                if rank_rot > rank_cur:
                     cur_det, res, cur_rot = rot_det, rot_res, (not initial_rotated)
 
             if best_result is None or (
