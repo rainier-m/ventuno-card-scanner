@@ -244,6 +244,73 @@ class CollectionDB:
             self._conn.commit()
             return cur.rowcount > 0
 
+    def delete_scans_bulk(self, scan_ids: list[int]) -> int:
+        clean_ids = [int(i) for i in scan_ids]
+        if not clean_ids:
+            return 0
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._lock:
+            cur = self._conn.execute(
+                f"DELETE FROM scanned_cards WHERE id IN ({placeholders})",
+                clean_ids,
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def deduplicate_scans(self, session_id: int | None = None) -> int:
+        """Keep only the newest scan row per (session_id, game_id, printing_id, finish)."""
+        with self._lock:
+            if session_id is not None:
+                cur = self._conn.execute(
+                    """
+                    DELETE FROM scanned_cards
+                    WHERE session_id = ?
+                      AND id NOT IN (
+                          SELECT MAX(id) FROM scanned_cards
+                          WHERE session_id = ?
+                          GROUP BY session_id, game_id, printing_id, finish
+                      )
+                    """,
+                    (session_id, session_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    """
+                    DELETE FROM scanned_cards
+                    WHERE id NOT IN (
+                        SELECT MAX(id) FROM scanned_cards
+                        GROUP BY session_id, game_id, printing_id, finish
+                    )
+                    """
+                )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def clear_scans(
+        self,
+        session_id: int | None = None,
+        game_id: str | None = None,
+        before_iso: str | None = None,
+    ) -> int:
+        clauses = ["1=1"]
+        params: list = []
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if game_id:
+            clauses.append("game_id = ?")
+            params.append(game_id)
+        if before_iso:
+            clauses.append("created_at < ?")
+            params.append(before_iso)
+        with self._lock:
+            cur = self._conn.execute(
+                f"DELETE FROM scanned_cards WHERE {' AND '.join(clauses)}",
+                params,
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
     def reassign_scan(
         self,
         scan_id: int,

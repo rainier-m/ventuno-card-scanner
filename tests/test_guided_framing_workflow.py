@@ -152,3 +152,87 @@ def test_guided_framing_ui_elements_present():
     assert "/api/scan/frame" in js
     assert "/process" in js
     assert "setScanBusy" in js
+    assert 'id="col-select-all"' in html
+    assert 'id="col-bulk-del-btn"' in html
+    assert 'id="col-dedup-btn"' in html
+    assert 'id="col-clear-older-btn"' in html
+    assert 'id="col-sort"' in html
+
+
+def test_collection_bulk_delete_deduplicate_clear_older_and_bulk_binder(tmp_path: Path):
+    from card_scanner.models import ScanRecord
+
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    catalog_db = CatalogDB(cfg.catalog_db_path)
+    collection_db = CollectionDB(cfg.collection_db_path)
+    engine = ScannerEngine(
+        cfg,
+        ReplayCameraSource(frames=[_make_centered_card_frame()]),
+        catalog_db,
+        collection_db,
+        CatalogRegistry([MagicAdapter()]),
+        VisionPipeline(ocr_backend=_StubOcr()),
+        CardMatcher(catalog_db, ThumbnailCache(cfg.thumbs_dir, catalog_db, enabled=False)),
+    )
+    client = TestClient(create_app(engine, cfg, start_engine=False))
+    sid = engine.active_session_id
+
+    # Seed older scans (Dec 27) + duplicate scans + new scan (Jan 1)
+    s_old_1 = collection_db.add_scan(
+        ScanRecord(
+            session_id=sid, game_id="mtg", printing_id="fra-87", name="Identity Echo",
+            set_code="fra", collector_number="87", finish="nonfoil", price_usd=0.37,
+            created_at="2026-12-27T02:30:00+00:00",
+        )
+    )
+    s_old_dup = collection_db.add_scan(
+        ScanRecord(
+            session_id=sid, game_id="mtg", printing_id="fra-87", name="Identity Echo",
+            set_code="fra", collector_number="87", finish="nonfoil", price_usd=0.37,
+            created_at="2026-12-27T02:35:00+00:00",
+        )
+    )
+    s_old_other = collection_db.add_scan(
+        ScanRecord(
+            session_id=sid, game_id="mtg", printing_id="fra-144", name="Primal Witchstalker",
+            set_code="fra", collector_number="144", finish="nonfoil", price_usd=0.19,
+            created_at="2026-12-27T02:40:00+00:00",
+        )
+    )
+    s_today = collection_db.add_scan(
+        ScanRecord(
+            session_id=sid, game_id="mtg", printing_id="fra-92", name="Skilled Battlecarver",
+            set_code="fra", collector_number="92", finish="nonfoil", price_usd=0.04,
+            created_at="2027-01-01T14:14:00+00:00",
+        )
+    )
+
+    # 1. Deduplicate removes the older duplicate of Identity Echo (keeps newest)
+    dedup = client.post("/api/collection/deduplicate", json={"session_id": sid}).json()
+    assert dedup["removed"] == 1
+    remaining_ids = {i["id"] for i in client.get("/api/collection").json()["items"]}
+    assert remaining_ids == {s_old_dup.id, s_old_other.id, s_today.id}
+
+    # 2. Bulk-add selected scans to Main Binder
+    binder = client.get("/api/binders").json()["binders"][0]
+    bulk_b = client.post(
+        "/api/collection/bulk-add-binder",
+        json={"ids": [s_old_dup.id, s_today.id], "binder_id": binder["id"]},
+    ).json()
+    assert bulk_b["added"] == 2
+    assert bulk_b["total_binder_cards"] == 2
+
+    # 3. Clear older than 2027-01-01 removes Dec 27 scans while preserving Jan 1 scan AND Binder cards!
+    cleared = client.post(
+        "/api/collection/clear",
+        json={"session_id": sid, "before_iso": "2027-01-01T00:00:00+00:00"},
+    ).json()
+    assert cleared["removed"] == 2
+    items = client.get("/api/collection").json()["items"]
+    assert [i["id"] for i in items] == [s_today.id]
+    assert client.get("/api/binders").json()["total_binder_cards"] == 2
+
+    # 4. Bulk delete removes remaining selected ID
+    bdel = client.post("/api/collection/bulk-delete", json={"ids": [s_today.id]}).json()
+    assert bdel["deleted"] == 1
+    assert client.get("/api/collection").json()["items"] == []

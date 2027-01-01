@@ -392,6 +392,31 @@ select, input[type="text"], input[type="search"], input[type="file"], input[type
 
 .filter-row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .filter-row input { flex: 1; min-width: 200px; }
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.col-card-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.col-thumb {
+  width: 34px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: #0b0e14;
+  flex-shrink: 0;
+}
 .export-row { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .table-wrap { overflow-x: auto; }

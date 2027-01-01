@@ -52,6 +52,21 @@ class ScanReassignBody(BaseModel):
     binder_id: int | None = None
 
 
+class BulkScanIdsBody(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+class BulkAddBinderBody(BaseModel):
+    ids: list[int] = Field(min_length=1)
+    binder_id: int
+
+
+class CollectionScopeBody(BaseModel):
+    session_id: int | None = None
+    game_id: str | None = None
+    before_iso: str | None = None
+
+
 class ReviewResolveBody(BaseModel):
     game_id: str
     printing_id: str
@@ -259,6 +274,42 @@ def build_router(
         if not ok:
             raise HTTPException(status_code=404, detail="Scan not found")
         return {"deleted": True, "id": scan_id}
+
+    @router.post("/api/collection/bulk-delete")
+    def bulk_delete_scans(body: BulkScanIdsBody) -> dict:
+        deleted = engine.collection_db.delete_scans_bulk(body.ids)
+        return {"deleted": deleted}
+
+    @router.post("/api/collection/deduplicate")
+    def deduplicate_collection(body: CollectionScopeBody) -> dict:
+        removed = engine.collection_db.deduplicate_scans(session_id=body.session_id)
+        return {"removed": removed}
+
+    @router.post("/api/collection/clear")
+    def clear_collection(body: CollectionScopeBody) -> dict:
+        removed = engine.collection_db.clear_scans(
+            session_id=body.session_id,
+            game_id=body.game_id,
+            before_iso=body.before_iso,
+        )
+        return {"removed": removed}
+
+    @router.post("/api/collection/bulk-add-binder")
+    def bulk_add_scans_to_binder(body: BulkAddBinderBody) -> dict:
+        if engine.collection_db.get_binder(body.binder_id) is None:
+            raise HTTPException(status_code=404, detail="Binder not found")
+        added = 0
+        for sid in body.ids:
+            scan = engine.collection_db.get_scan(sid)
+            if scan is not None:
+                engine.collection_db.add_scan_to_binder(body.binder_id, scan, quantity=scan.quantity, finish=scan.finish)
+                added += 1
+        binder = engine.collection_db.get_binder(body.binder_id)
+        return {
+            "added": added,
+            "binder": binder.model_dump() if binder else None,
+            "total_binder_cards": engine.collection_db.total_binder_cards(),
+        }
 
     @router.post("/api/collection/{scan_id}/reassign")
     def reassign_scan(scan_id: int, body: ScanReassignBody) -> dict:

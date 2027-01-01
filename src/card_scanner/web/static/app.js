@@ -16,6 +16,10 @@
     lastDiagKey: null,
     lastReviewCount: -1,
     lastCollectionCount: -1,
+    selectedScanIds: new Set(),
+    collectionItems: [],
+    lastCheckedIdx: null,
+    suppressCollectionReload: false,
     chimeEnabled: true,
   };
 
@@ -260,7 +264,7 @@
       if (state.activeTab === "review") loadReview();
     }
     if (prevCol !== -1 && data.summary.total_cards !== prevCol) {
-      if (state.activeTab === "collection") loadCollection();
+      if (state.activeTab === "collection" && !state.suppressCollectionReload) loadCollection();
       hydrateLatestScan();
     }
 
@@ -755,43 +759,138 @@
     if (btn) btn.click();
   }
 
+  function updateCollectionBulkBar() {
+    const count = state.selectedScanIds.size;
+    if ($("col-selected-pill")) {
+      $("col-selected-pill").textContent = `${count} selected`;
+      $("col-selected-pill").className = "pill " + (count > 0 ? "ok" : "");
+    }
+    if ($("col-bulk-del-btn")) {
+      $("col-bulk-del-btn").disabled = count === 0;
+      $("col-bulk-del-btn").textContent = count > 0 ? `Delete Selected (${count})` : "Delete Selected";
+    }
+    if ($("col-bulk-binder-btn")) {
+      $("col-bulk-binder-btn").disabled = count === 0;
+    }
+    if ($("col-select-all")) {
+      const visibleCount = state.collectionItems.length;
+      $("col-select-all").checked = visibleCount > 0 && count === visibleCount;
+      $("col-select-all").indeterminate = count > 0 && count < visibleCount;
+    }
+  }
+
+  function formatScanDate(iso) {
+    if (!iso) return "—";
+    const dt = new Date(iso);
+    if (isNaN(dt.getTime())) return iso;
+    return dt.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
   async function loadCollection() {
     const q = $("col-search").value.trim();
     const g = $("col-game-filter").value;
     const scope = $("col-session-filter") ? $("col-session-filter").value : "active";
+    const sortBy = $("col-sort") ? $("col-sort").value : "newest";
     const params = new URLSearchParams();
     if (scope === "active" && state.activeSessionId) params.set("session_id", String(state.activeSessionId));
     if (q) params.set("search", q);
     if (g) params.set("game_id", g);
     updateExportLinks();
     const data = await api(`/api/collection?${params.toString()}`);
-    $("collection-stats").textContent = `${data.summary.total_cards} cards · $${Number(data.summary.estimated_value_usd).toFixed(2)} est.`;
+    const items = [...(data.items || [])];
+    if (sortBy === "oldest") {
+      items.sort((a, b) => (a.id || 0) - (b.id || 0));
+    } else if (sortBy === "name") {
+      items.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+    } else if (sortBy === "price") {
+      items.sort((a, b) => (Number(b.price_usd || -1) - Number(a.price_usd || -1)));
+    } else {
+      items.sort((a, b) => (b.id || 0) - (a.id || 0));
+    }
+
+    state.collectionItems = items;
+    state.lastCheckedIdx = null;
+    const validIds = new Set(items.map((s) => s.id));
+    state.selectedScanIds = new Set([...state.selectedScanIds].filter((id) => validIds.has(id)));
+    $("collection-stats").textContent = `${data.summary.total_cards} cards · $${Number(data.summary.estimated_value_usd).toFixed(2)} est. (showing ${items.length})`;
     const tbody = $("collection-tbody");
     tbody.innerHTML = "";
-    data.items.forEach((s) => {
+
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="subtle">No scanned cards in this view.</td></tr>';
+      updateCollectionBulkBar();
+      return;
+    }
+
+    items.forEach((s, idx) => {
       const tr = document.createElement("tr");
+      const thumbHtml = s.image_path
+        ? `<a href="/api/scans/${encodeURIComponent(s.image_path)}" target="_blank" rel="noopener"><img class="col-thumb" src="/api/scans/${encodeURIComponent(s.image_path)}" alt="${escapeHtml(s.name)}" loading="lazy" /></a>`
+        : "";
+      const qtyTag = s.quantity > 1 ? ` <span class="pill">×${escapeHtml(s.quantity)}</span>` : "";
       tr.innerHTML = `
-        <td>${escapeHtml(s.quantity)}</td>
-        <td><span class="pill">${escapeHtml(s.game_id)}</span></td>
-        <td>${escapeHtml(s.name)}</td>
+        <td><input type="checkbox" class="col-row-cb" ${state.selectedScanIds.has(s.id) ? "checked" : ""} aria-label="Select ${escapeHtml(s.name)}" /></td>
+        <td>
+          <div class="col-card-cell">
+            ${thumbHtml}
+            <div>
+              <strong>${escapeHtml(s.name)}</strong>${qtyTag}
+              <div class="subtle">${escapeHtml((s.game_id || "").toUpperCase())}</div>
+            </div>
+          </div>
+        </td>
         <td>${escapeHtml((s.set_code || "").toUpperCase())} #${escapeHtml(s.collector_number || "—")}</td>
         <td>${escapeHtml(s.finish)}</td>
+        <td class="subtle" style="white-space:nowrap;">${escapeHtml(formatScanDate(s.created_at))}</td>
         <td>${s.price_usd != null ? "$" + Number(s.price_usd).toFixed(2) : "—"}</td>
         <td style="white-space:nowrap;">
           <button class="btn btn-sm col-fix" title="Fix / reassign this scan to another card">Fix</button>
           <button class="btn btn-sm col-add-binder" title="Add to active binder">+ Binder</button>
-          <button class="btn btn-danger btn-sm col-del" title="Delete scan">×</button>
+          <button class="btn btn-danger btn-sm col-del" title="Delete scan">Delete</button>
         </td>
       `;
+      const cb = tr.querySelector(".col-row-cb");
+      cb.addEventListener("click", (ev) => {
+        if (ev.shiftKey && state.lastCheckedIdx !== null) {
+          const [lo, hi] = [Math.min(state.lastCheckedIdx, idx), Math.max(state.lastCheckedIdx, idx)];
+          const allCbs = tbody.querySelectorAll(".col-row-cb");
+          for (let i = lo; i <= hi; i++) {
+            const rowId = state.collectionItems[i].id;
+            if (cb.checked) state.selectedScanIds.add(rowId);
+            else state.selectedScanIds.delete(rowId);
+            if (allCbs[i]) allCbs[i].checked = cb.checked;
+          }
+        } else {
+          if (cb.checked) state.selectedScanIds.add(s.id);
+          else state.selectedScanIds.delete(s.id);
+        }
+        state.lastCheckedIdx = idx;
+        updateCollectionBulkBar();
+      });
       tr.querySelector(".col-fix").addEventListener("click", () => openReassignModal(s));
       tr.querySelector(".col-add-binder").addEventListener("click", () => addScanIdToActiveBinder(s.id, s.finish));
       tr.querySelector(".col-del").addEventListener("click", async () => {
-        await api(`/api/collection/${s.id}`, { method: "DELETE" });
-        loadCollection();
-        refreshStatus();
+        const delBtn = tr.querySelector(".col-del");
+        delBtn.disabled = true;
+        state.suppressCollectionReload = true;
+        try {
+          await api(`/api/collection/${s.id}`, { method: "DELETE" });
+          tr.remove();
+          state.selectedScanIds.delete(s.id);
+          state.collectionItems = state.collectionItems.filter((item) => item.id !== s.id);
+          updateCollectionBulkBar();
+          await refreshStatus();
+          showToast(`Deleted ${s.name}`);
+        } catch (err) {
+          delBtn.disabled = false;
+          showToast("Delete failed: " + err.message);
+        } finally {
+          state.suppressCollectionReload = false;
+        }
       });
       tbody.appendChild(tr);
     });
+    updateCollectionBulkBar();
   }
 
   function formatControlValue(ctrl, val) {
@@ -1367,6 +1466,122 @@
   $("col-search").addEventListener("input", loadCollection);
   $("col-game-filter").addEventListener("change", loadCollection);
   $("col-session-filter").addEventListener("change", loadCollection);
+  $("col-sort").addEventListener("change", loadCollection);
+
+  $("col-select-all").addEventListener("change", (e) => {
+    const checked = e.target.checked;
+    state.selectedScanIds.clear();
+    if (checked) {
+      state.collectionItems.forEach((s) => state.selectedScanIds.add(s.id));
+    }
+    document.querySelectorAll("#collection-tbody .col-row-cb").forEach((cb) => {
+      cb.checked = checked;
+    });
+    updateCollectionBulkBar();
+  });
+
+  $("col-bulk-del-btn").addEventListener("click", async () => {
+    const ids = [...state.selectedScanIds];
+    if (!ids.length) return;
+    if (!confirm(`Delete ${ids.length} selected scan${ids.length === 1 ? "" : "s"}?`)) return;
+    try {
+      const res = await api("/api/collection/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      state.selectedScanIds.clear();
+      showToast(`Deleted ${res.deleted} scans`);
+      await loadCollection();
+      await refreshStatus();
+    } catch (err) {
+      showToast("Bulk delete failed: " + err.message);
+    }
+  });
+
+  $("col-bulk-binder-btn").addEventListener("click", async () => {
+    const ids = [...state.selectedScanIds];
+    if (!ids.length) return;
+    if (!state.activeBinderId) await loadBinders(false);
+    if (!state.activeBinderId) return;
+    try {
+      const res = await api("/api/collection/bulk-add-binder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, binder_id: state.activeBinderId }),
+      });
+      state.selectedScanIds.clear();
+      showToast(`Added ${res.added} scans to "${res.binder ? res.binder.name : "Binder"}"`);
+      await loadBinders(false);
+      await loadCollection();
+      await refreshStatus();
+    } catch (err) {
+      showToast("Bulk add failed: " + err.message);
+    }
+  });
+
+  $("col-dedup-btn").addEventListener("click", async () => {
+    const scope = $("col-session-filter") ? $("col-session-filter").value : "active";
+    const sessionId = scope === "active" ? state.activeSessionId : null;
+    if (!confirm("Remove duplicate scans (keeping the newest scan of each card + finish)?")) return;
+    try {
+      const res = await api("/api/collection/deduplicate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+      state.selectedScanIds.clear();
+      showToast(res.removed ? `Removed ${res.removed} duplicate scan${res.removed === 1 ? "" : "s"}` : "No duplicate scans found");
+      await loadCollection();
+      await refreshStatus();
+    } catch (err) {
+      showToast("Deduplicate failed: " + err.message);
+    }
+  });
+
+  $("col-clear-older-btn").addEventListener("click", async () => {
+    const scope = $("col-session-filter") ? $("col-session-filter").value : "active";
+    const sessionId = scope === "active" ? state.activeSessionId : null;
+    const g = $("col-game-filter").value || null;
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const beforeIso = startOfToday.toISOString();
+    if (!confirm("Delete all scans recorded before today in the current scope? (Your Binders will NOT be affected.)")) return;
+    try {
+      const res = await api("/api/collection/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, game_id: g, before_iso: beforeIso }),
+      });
+      state.selectedScanIds.clear();
+      showToast(`Cleared ${res.removed} older scan${res.removed === 1 ? "" : "s"}`);
+      await loadCollection();
+      await refreshStatus();
+    } catch (err) {
+      showToast("Clear older failed: " + err.message);
+    }
+  });
+
+  $("col-clear-all-btn").addEventListener("click", async () => {
+    const scope = $("col-session-filter") ? $("col-session-filter").value : "active";
+    const sessionId = scope === "active" ? state.activeSessionId : null;
+    const g = $("col-game-filter").value || null;
+    const label = scope === "active" ? "this active session" : "ALL sessions";
+    if (!confirm(`Clear ALL scanned rows in ${label}? (Cards already saved in your Binders are kept safe.)`)) return;
+    try {
+      const res = await api("/api/collection/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, game_id: g }),
+      });
+      state.selectedScanIds.clear();
+      showToast(`Cleared ${res.removed} scans`);
+      await loadCollection();
+      await refreshStatus();
+    } catch (err) {
+      showToast("Clear failed: " + err.message);
+    }
+  });
 
   $("banner-sync-btn").addEventListener("click", async () => {
     const gid = state.activeGame === "auto" ? "mtg" : state.activeGame;

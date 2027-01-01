@@ -233,19 +233,33 @@
             <option value="cyberpunk">Cyberpunk TCG</option>
             <option value="sorcery">Sorcery: Contested Realm</option>
           </select>
+          <select id="col-sort">
+            <option value="newest">Newest First</option>
+            <option value="oldest">Oldest First</option>
+            <option value="name">Name (A–Z)</option>
+            <option value="price">Price (High–Low)</option>
+          </select>
+        </div>
+        <div class="bulk-bar" id="col-bulk-bar">
+          <span class="pill" id="col-selected-pill">0 selected</span>
+          <button id="col-bulk-del-btn" class="btn btn-danger btn-sm" disabled>Delete Selected</button>
+          <button id="col-bulk-binder-btn" class="btn btn-sm" disabled>+ Add Selected to Binder</button>
+          <span style="flex:1;"></span>
+          <button id="col-dedup-btn" class="btn btn-sm" title="Keep only the newest scan of each duplicate card+finish">Remove Duplicates</button>
+          <button id="col-clear-older-btn" class="btn btn-danger btn-sm" title="Remove all scans from before today">Clear Older Than Today</button>
+          <button id="col-clear-all-btn" class="btn btn-danger btn-sm" title="Clear all scans in the current filter scope">Clear Session</button>
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Qty</th>
-                <th>Game</th>
-                <th>Card Name</th>
+                <th style="width:34px;"><input type="checkbox" id="col-select-all" aria-label="Select all visible scans" /></th>
+                <th>Card</th>
                 <th>Set / #</th>
                 <th>Finish</th>
-                <th>Notes</th>
+                <th>Scanned</th>
                 <th>Est. USD</th>
-                <th></th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="collection-tbody"></tbody>
