@@ -166,12 +166,20 @@ def test_guided_framing_ui_elements_present():
     assert 'id="reassign-selected-note"' in html
     assert 'id="binder-sort"' in html
     assert 'id="binder-color-bar"' in html
+    assert 'id="mtg-color-group"' in html
+    assert 'id="cpk-color-group"' in html
+    assert 'data-color="CPK:R"' in html
+    assert 'data-color="CPK:Y"' in html
+    assert 'data-color="CPK:G"' in html
+    assert 'data-color="CPK:B"' in html
     assert 'id="binder-color-mode"' in html
     assert "cardImageUrl" in js
     assert "saveReassignModal" in js
     assert "compareSetAndNumber" in js
     assert "manaColorSortKey" in js
     assert "matchesManaColorFilter" in js
+    assert "CPK_COLOR_ORDER" in js
+    assert "updateColorFilterVisibility" in js
     assert "/api/storage/prune-scans" in js
     css = Path("src/card_scanner/web/static/styles.css").read_text(encoding="utf-8")
     assert "width: 94%;" in css

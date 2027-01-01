@@ -299,7 +299,7 @@
               <option value="set_num">Sort: Set &amp; Set #</option>
               <option value="name_asc">Sort: Name (A → Z)</option>
               <option value="name_desc">Sort: Name (Z → A)</option>
-              <option value="color">Sort: Mana Color (WUBRG)</option>
+              <option value="color">Sort: Color / Mana (WUBRG · RYGB)</option>
               <option value="newest">Sort: Recently Added</option>
               <option value="price_desc">Sort: Price (High → Low)</option>
             </select>
@@ -312,17 +312,26 @@
             <a id="binder-exp-obsidian" class="btn btn-sm btn-primary" href="#">Obsidian MD</a>
           </div>
         </div>
-        <div id="binder-color-bar" class="mana-filter-bar" role="group" aria-label="Filter by Mana Color">
-          <span class="subtle" style="font-size:0.82rem;margin-right:2px;">Mana Colors:</span>
+        <div id="binder-color-bar" class="mana-filter-bar" role="group" aria-label="Filter by Color or Mana">
           <button type="button" class="btn btn-sm mana-btn active" data-color="ALL" title="Show all colors">All</button>
-          <button type="button" class="btn btn-sm mana-btn mana-W" data-color="W" title="White">W</button>
-          <button type="button" class="btn btn-sm mana-btn mana-U" data-color="U" title="Blue">U</button>
-          <button type="button" class="btn btn-sm mana-btn mana-B" data-color="B" title="Black">B</button>
-          <button type="button" class="btn btn-sm mana-btn mana-R" data-color="R" title="Red">R</button>
-          <button type="button" class="btn btn-sm mana-btn mana-G" data-color="G" title="Green">G</button>
-          <button type="button" class="btn btn-sm mana-btn mana-M" data-color="M" title="Multicolor (2+ colors)">Multi</button>
-          <button type="button" class="btn btn-sm mana-btn mana-C" data-color="C" title="Colorless / Land">C / Land</button>
-          <select id="binder-color-mode" aria-label="Mana Color Match Mode" style="margin-left:auto;">
+          <span id="mtg-color-group" class="color-group">
+            <span class="subtle" style="font-size:0.82rem;">MTG Mana:</span>
+            <button type="button" class="btn btn-sm mana-btn mana-W" data-color="W" title="White">W</button>
+            <button type="button" class="btn btn-sm mana-btn mana-U" data-color="U" title="Blue">U</button>
+            <button type="button" class="btn btn-sm mana-btn mana-B" data-color="B" title="Black">B</button>
+            <button type="button" class="btn btn-sm mana-btn mana-R" data-color="R" title="Red">R</button>
+            <button type="button" class="btn btn-sm mana-btn mana-G" data-color="G" title="Green">G</button>
+            <button type="button" class="btn btn-sm mana-btn mana-M" data-color="M" title="Multicolor (2+ colors)">Multi</button>
+            <button type="button" class="btn btn-sm mana-btn mana-C" data-color="C" title="Colorless / Land">C / Land</button>
+          </span>
+          <span id="cpk-color-group" class="color-group">
+            <span class="subtle" style="font-size:0.82rem;">Cyberpunk:</span>
+            <button type="button" class="btn btn-sm mana-btn mana-R" data-color="CPK:R" title="Cyberpunk Red">Red</button>
+            <button type="button" class="btn btn-sm mana-btn mana-Y" data-color="CPK:Y" title="Cyberpunk Yellow">Yellow</button>
+            <button type="button" class="btn btn-sm mana-btn mana-G" data-color="CPK:G" title="Cyberpunk Green">Green</button>
+            <button type="button" class="btn btn-sm mana-btn mana-U" data-color="CPK:B" title="Cyberpunk Blue">Blue</button>
+          </span>
+          <select id="binder-color-mode" aria-label="MTG Mana Match Mode" style="margin-left:auto;">
             <option value="any">Match: Any Selected</option>
             <option value="all">Match: All Selected</option>
             <option value="only">Match: Only Selected</option>

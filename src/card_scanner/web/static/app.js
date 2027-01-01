@@ -611,6 +611,13 @@
   }
 
   const WUBRG_ORDER = ["W", "U", "B", "R", "G"];
+  const CPK_COLOR_ORDER = ["R", "Y", "G", "B"];
+  const CPK_COLOR_META = {
+    R: { label: "R", name: "Red", cls: "mana-R" },
+    Y: { label: "Y", name: "Yellow", cls: "mana-Y" },
+    G: { label: "G", name: "Green", cls: "mana-G" },
+    B: { label: "B", name: "Blue", cls: "mana-U" },
+  };
 
   function parseCollectorNumber(val) {
     const s = String(val || "").trim().toLowerCase();
@@ -635,6 +642,14 @@
   }
 
   function manaColorSortKey(item) {
+    const gid = String(item.game_id || "").toLowerCase();
+    if (gid === "cyberpunk") {
+      const cols = Array.isArray(item.colors) ? item.colors.filter((c) => CPK_COLOR_ORDER.includes(c)) : [];
+      if (cols.length >= 1) {
+        return [10 + CPK_COLOR_ORDER.indexOf(cols[0]), cols.length, cols.join("")];
+      }
+      return [15, 0, ""];
+    }
     const cols = Array.isArray(item.colors) ? item.colors.filter((c) => WUBRG_ORDER.includes(c)) : [];
     const ordered = WUBRG_ORDER.filter((c) => cols.includes(c));
     const isLand = String(item.card_type || "").toLowerCase().includes("land");
@@ -650,39 +665,65 @@
 
   function matchesManaColorFilter(item, selected, mode) {
     if (!selected || selected.size === 0) return true;
-    const cols = Array.isArray(item.colors) ? item.colors.filter((c) => WUBRG_ORDER.includes(c)) : [];
-    const hasC = selected.has("C");
-    const hasM = selected.has("M");
-    const wubrgSel = [...selected].filter((c) => WUBRG_ORDER.includes(c));
+    const gid = String(item.game_id || "").toLowerCase();
+    const cpkSel = [...selected].filter((c) => c.startsWith("CPK:")).map((c) => c.slice(4));
+    const mtgSel = [...selected].filter((c) => !c.startsWith("CPK:"));
 
-    if (mode === "all") {
-      if (hasC && cols.length !== 0) return false;
-      if (hasM && cols.length < 2) return false;
-      for (const c of wubrgSel) {
-        if (!cols.includes(c)) return false;
-      }
-      return true;
+    if (gid === "cyberpunk") {
+      if (cpkSel.length === 0) return false;
+      const cols = Array.isArray(item.colors) ? item.colors : [];
+      return cpkSel.some((c) => cols.includes(c));
     }
 
-    if (mode === "only") {
-      if (cols.length === 0) {
-        return hasC && !hasM;
+    if (gid === "mtg") {
+      if (mtgSel.length === 0) return false;
+      const mtgSet = new Set(mtgSel);
+      const cols = Array.isArray(item.colors) ? item.colors.filter((c) => WUBRG_ORDER.includes(c)) : [];
+      const hasC = mtgSet.has("C");
+      const hasM = mtgSet.has("M");
+      const wubrgSel = mtgSel.filter((c) => WUBRG_ORDER.includes(c));
+
+      if (mode === "all") {
+        if (hasC && cols.length !== 0) return false;
+        if (hasM && cols.length < 2) return false;
+        for (const c of wubrgSel) {
+          if (!cols.includes(c)) return false;
+        }
+        return true;
       }
-      if (hasM && cols.length < 2) return false;
-      if (wubrgSel.length === 0) {
-        return hasM ? cols.length >= 2 : false;
+
+      if (mode === "only") {
+        if (cols.length === 0) {
+          return hasC && !hasM;
+        }
+        if (hasM && cols.length < 2) return false;
+        if (wubrgSel.length === 0) {
+          return hasM ? cols.length >= 2 : false;
+        }
+        return cols.every((c) => wubrgSel.includes(c));
       }
-      return cols.every((c) => wubrgSel.includes(c));
+
+      // Default: "any" — matches if card fits any selected color/bucket
+      if (hasC && cols.length === 0) return true;
+      if (hasM && cols.length >= 2) return true;
+      return wubrgSel.some((c) => cols.includes(c));
     }
 
-    // Default: "any" — matches if card fits any selected color/bucket
-    if (hasC && cols.length === 0) return true;
-    if (hasM && cols.length >= 2) return true;
-    return wubrgSel.some((c) => cols.includes(c));
+    return false;
   }
 
   function renderManaPipsHtml(item) {
-    if ((item.game_id || "").toLowerCase() !== "mtg") return "";
+    const gid = String(item.game_id || "").toLowerCase();
+    if (gid === "cyberpunk") {
+      const cols = Array.isArray(item.colors) ? CPK_COLOR_ORDER.filter((c) => item.colors.includes(c)) : [];
+      if (!cols.length) return "";
+      const names = cols.map((c) => (CPK_COLOR_META[c] ? CPK_COLOR_META[c].name : c)).join(" / ");
+      return `<span class="mana-pips" title="Cyberpunk: ${escapeHtml(names)}">${cols.map((c) => {
+        const meta = CPK_COLOR_META[c];
+        return `<span class="mana-pip ${meta ? meta.cls : "mana-C"}">${meta ? meta.label : escapeHtml(c)}</span>`;
+      }).join("")}</span>`;
+    }
+    if (gid !== "mtg") return "";
     const cols = Array.isArray(item.colors) ? WUBRG_ORDER.filter((c) => item.colors.includes(c)) : [];
     if (!cols.length) {
       const isLand = String(item.card_type || "").toLowerCase().includes("land");
@@ -693,7 +734,56 @@
     return `<span class="mana-pips" title="${escapeHtml(cols.join(""))}">${cols.map((c) => `<span class="mana-pip mana-${c}">${c}</span>`).join("")}</span>`;
   }
 
+  function updateColorFilterVisibility() {
+    const mtgGroup = $("mtg-color-group");
+    const cpkGroup = $("cpk-color-group");
+    const modeSel = $("binder-color-mode");
+    const bar = $("binder-color-bar");
+    if (!bar || !mtgGroup || !cpkGroup) return;
+
+    const gameFilter = $("binder-game-filter") ? $("binder-game-filter").value : "";
+    const binderGame = state.binderMeta ? String(state.binderMeta.game_id || "all").toLowerCase() : "all";
+    const presentGames = new Set((state.binderItemsRaw || []).map((it) => String(it.game_id || "").toLowerCase()));
+
+    let showMtg = false;
+    let showCpk = false;
+    if (gameFilter === "mtg") {
+      showMtg = true;
+    } else if (gameFilter === "cyberpunk") {
+      showCpk = true;
+    } else if (gameFilter === "sorcery") {
+      showMtg = false;
+      showCpk = false;
+    } else {
+      // "All Games": auto-adapt to binder focus and actual cards inside this binder
+      if (presentGames.size > 0) {
+        showMtg = presentGames.has("mtg");
+        showCpk = presentGames.has("cyberpunk");
+      } else if (binderGame === "cyberpunk") {
+        showCpk = true;
+      } else if (binderGame === "mtg") {
+        showMtg = true;
+      } else {
+        showMtg = true;
+        showCpk = true;
+      }
+    }
+
+    bar.classList.toggle("hidden", !showMtg && !showCpk);
+    mtgGroup.classList.toggle("hidden", !showMtg);
+    cpkGroup.classList.toggle("hidden", !showCpk);
+    cpkGroup.classList.toggle("with-divider", showMtg && showCpk);
+    if (modeSel) modeSel.classList.toggle("hidden", !showMtg);
+
+    // Drop hidden-game selections so switching game filter never leaves invisible filters stuck on
+    for (const tok of [...state.binderColors]) {
+      if (tok.startsWith("CPK:") && !showCpk) state.binderColors.delete(tok);
+      if (!tok.startsWith("CPK:") && !showMtg) state.binderColors.delete(tok);
+    }
+  }
+
   function updateManaColorButtonsUI() {
+    updateColorFilterVisibility();
     const bar = $("binder-color-bar");
     if (!bar) return;
     bar.querySelectorAll(".mana-btn").forEach((btn) => {

@@ -326,9 +326,20 @@ select, input[type="text"], input[type="search"], input[type="file"], input[type
 .mana-U { background: #1e4d7a; color: #e8f4ff; border-color: #3d82c4; }
 .mana-B { background: #2d2536; color: #e7dcf2; border-color: #6b5880; }
 .mana-R { background: #7f251e; color: #ffebe8; border-color: #cc4c40; }
+.mana-Y { background: #e8c61c; color: #19170b; border-color: #f7df4a; }
 .mana-G { background: #1e5233; color: #e6faee; border-color: #3c945d; }
 .mana-M { background: linear-gradient(135deg, #c69a2b, #8f6315); color: #fff8e1; border-color: #e0b94a; }
 .mana-C { background: #3f4754; color: #edf1f7; border-color: #7b8699; }
+.color-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+#cpk-color-group.with-divider {
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
 .mana-pips {
   display: inline-flex;
   align-items: center;
