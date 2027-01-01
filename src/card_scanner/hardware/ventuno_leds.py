@@ -192,7 +192,7 @@ class VentunoLedController:
         result_hold_s: float = 6.0,
         initial_estimate_ms: float = 900.0,
         tick_interval_s: float = 0.06,
-        completion_pause_s: float = 0.08,
+        completion_pause_s: float = 0.18,
         transport: Callable[[str, list[Any]], bool] | None = None,
     ) -> None:
         self.enabled = enabled

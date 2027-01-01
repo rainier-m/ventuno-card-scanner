@@ -4,14 +4,15 @@
  * Target: Arduino VENTUNO Q (ABX00181, STM32H5F5 MCU)
  * Uses:
  *   - Onboard 8x13 Blue LED Matrix (Arduino_LED_Matrix.h, 3-bit grayscale)
- *   - 4x Onboard Active-Low RGB LEDs (LED1..LED4, software-PWM for true Orange)
+ *   - 4x Onboard Active-Low RGB LEDs (LED1..LED4, steady solid digitalWrite ON/OFF)
  *   - Arduino RouterBridge (MessagePack-RPC from Linux Python card-scanner)
  *
  * Exposed RPC methods:
- *   - led_frame_flash()      : Brief full-panel flash -> 4 blue corner brackets
- *   - led_progress(int pct)  : Left-to-right column progress fill (0..100%)
- *   - led_result(int status) : 1 = All Green + Checkmark, 2 = All Orange + '!', 0 = Idle
- *   - led_idle()             : Clear matrix & RGB LEDs to quiet idle
+ *   - led_frame_flash()      : Brief 8x13 matrix flash -> 4 blue corner brackets (RGB LEDs off)
+ *   - led_progress(int pct)  : Left-to-right matrix fill (0..100%) + 4 RGB LEDs light up
+ *                              steadily in Blue at 25%, 50%, 75%, and 100%
+ *   - led_result(int status) : 1 = All 4 Green + Checkmark, 2 = All 4 Orange/Amber + '!', 0 = Off
+ *   - led_idle()             : Clear matrix & turn all 4 RGB LEDs OFF
  */
 
 #include <Arduino_LED_Matrix.h>
@@ -46,19 +47,6 @@ static const RgbPins RGB_LEDS[] = {
 #endif
 };
 static const size_t NUM_RGB_LEDS = sizeof(RGB_LEDS) / sizeof(RGB_LEDS[0]);
-
-struct RgbColor {
-  uint8_t r;  // 0..100 duty cycle %
-  uint8_t g;
-  uint8_t b;
-};
-
-RgbColor ledTargets[4] = {
-  { 0, 0, 0 },
-  { 0, 0, 0 },
-  { 0, 0, 0 },
-  { 0, 0, 0 },
-};
 
 enum DisplayMode {
   MODE_IDLE = 0,
@@ -108,11 +96,34 @@ static const uint8_t FRAME_REVIEW[MATRIX_PIXELS] = {
   0, 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0, 0,
 };
 
-static void setAllRgb(uint8_t r, uint8_t g, uint8_t b) {
-  for (size_t i = 0; i < 4; ++i) {
-    ledTargets[i].r = r;
-    ledTargets[i].g = g;
-    ledTargets[i].b = b;
+// Solid DC ON/OFF control for active-low RGB LEDs (zero flashing/PWM flicker)
+static void setRgbIndexSolid(size_t idx, bool redOn, bool greenOn, bool blueOn) {
+  if (idx >= NUM_RGB_LEDS) return;
+  digitalWrite(RGB_LEDS[idx].r, redOn ? LOW : HIGH);
+  digitalWrite(RGB_LEDS[idx].g, greenOn ? LOW : HIGH);
+  digitalWrite(RGB_LEDS[idx].b, blueOn ? LOW : HIGH);
+}
+
+static void setAllRgbSolid(bool redOn, bool greenOn, bool blueOn) {
+  for (size_t i = 0; i < NUM_RGB_LEDS; ++i) {
+    setRgbIndexSolid(i, redOn, greenOn, blueOn);
+  }
+}
+
+// Light up the 4 RGB LEDs steadily in Blue at 25%, 50%, 75%, and 100%
+static void setRgbProgressSteps(int pct) {
+  size_t litCount = 0;
+  if (pct >= 100) {
+    litCount = 4;
+  } else if (pct >= 75) {
+    litCount = 3;
+  } else if (pct >= 50) {
+    litCount = 2;
+  } else if (pct >= 25) {
+    litCount = 1;
+  }
+  for (size_t i = 0; i < NUM_RGB_LEDS; ++i) {
+    setRgbIndexSolid(i, false, false, i < litCount);
   }
 }
 
@@ -152,35 +163,8 @@ static void drawProgressBar(int pct) {
   }
   matrix.draw(frameBuf);
 
-  // Fill the 4 RGB LEDs progressively in cool blue/cyan during scan processing
-  int litCount = (pct * 4 + 24) / 100;
-  if (pct > 0 && litCount < 1) litCount = 1;
-  if (litCount > 4) litCount = 4;
-  for (int i = 0; i < 4; ++i) {
-    if (i < litCount) {
-      ledTargets[i] = { 0, 35, 100 };  // Cyan-blue active fill
-    } else {
-      ledTargets[i] = { 0, 0, 12 };    // Subtle dim blue standby
-    }
-  }
-}
-
-// Fast non-blocking software PWM for active-low RGB LEDs (renders rich Orange accurately)
-static void updateRgbSoftwarePwm() {
-  static uint8_t pwmTick = 0;
-  static unsigned long lastUs = 0;
-  unsigned long nowUs = micros();
-  if (nowUs - lastUs < 50) {
-    return;  // ~20 kHz tick -> ~200 Hz 100-step PWM (zero flicker)
-  }
-  lastUs = nowUs;
-  pwmTick = (pwmTick + 1) % 100;
-
-  for (size_t i = 0; i < NUM_RGB_LEDS && i < 4; ++i) {
-    digitalWrite(RGB_LEDS[i].r, (pwmTick < ledTargets[i].r) ? LOW : HIGH);
-    digitalWrite(RGB_LEDS[i].g, (pwmTick < ledTargets[i].g) ? LOW : HIGH);
-    digitalWrite(RGB_LEDS[i].b, (pwmTick < ledTargets[i].b) ? LOW : HIGH);
-  }
+  // Light the 4 RGB LEDs progressively in steady Blue at 25%, 50%, 75%, 100%
+  setRgbProgressSteps(pct);
 }
 
 // --- RPC Handlers exposed to Linux Python card-scanner via arduino-router ---
@@ -188,8 +172,8 @@ static void updateRgbSoftwarePwm() {
 bool led_frame_flash() {
   currentMode = MODE_FRAME_FLASH;
   flashStartedAtMs = millis();
-  drawSolid(7);                  // Crisp full-panel blue shutter flash
-  setAllRgb(100, 100, 100);      // Brief white flash on the 4 RGB LEDs
+  drawSolid(7);                           // Brief 8x13 matrix shutter flash
+  setAllRgbSolid(false, false, false);    // Keep 4 RGB LEDs off until scan progress begins
   return true;
 }
 
@@ -201,19 +185,19 @@ bool led_progress(int pct) {
 
 bool led_result(int status) {
   if (status == 1) {
-    // Successfully matched -> All 4 RGB LEDs solid GREEN + Checkmark on matrix
+    // Successfully matched -> All 4 RGB LEDs steady solid GREEN + Checkmark on matrix
     currentMode = MODE_SUCCESS;
     drawPattern(FRAME_CHECKMARK);
-    setAllRgb(0, 100, 0);
+    setAllRgbSolid(false, true, false);
   } else if (status == 2) {
-    // Needs Review -> All 4 RGB LEDs solid ORANGE + '!' Review icon on matrix
+    // Needs Review -> All 4 RGB LEDs steady solid AMBER/ORANGE (R+G) + '!' on matrix
     currentMode = MODE_REVIEW;
     drawPattern(FRAME_REVIEW);
-    setAllRgb(100, 28, 0);  // True warm orange via PWM
+    setAllRgbSolid(true, true, false);
   } else {
     currentMode = MODE_IDLE;
     drawSolid(0);
-    setAllRgb(0, 0, 0);
+    setAllRgbSolid(false, false, false);
   }
   return true;
 }
@@ -227,10 +211,8 @@ void setup() {
     pinMode(RGB_LEDS[i].r, OUTPUT);
     pinMode(RGB_LEDS[i].g, OUTPUT);
     pinMode(RGB_LEDS[i].b, OUTPUT);
-    digitalWrite(RGB_LEDS[i].r, HIGH);  // Active-low OFF
-    digitalWrite(RGB_LEDS[i].g, HIGH);
-    digitalWrite(RGB_LEDS[i].b, HIGH);
   }
+  setAllRgbSolid(false, false, false);  // Active-low OFF
 
   matrix.begin();
   matrix.setGrayscaleBits(3);  // 0..7 grayscale brightness levels
@@ -247,7 +229,6 @@ void loop() {
   if (currentMode == MODE_FRAME_FLASH && (millis() - flashStartedAtMs) >= FLASH_DURATION_MS) {
     currentMode = MODE_FRAME_CORNERS;
     drawPattern(FRAME_CORNERS);  // Blue LEDs in the 4 corners of the 8x13 matrix
-    setAllRgb(0, 25, 100);       // Soft blue framing indicator on RGB LEDs
   }
-  updateRgbSoftwarePwm();
+  delay(10);
 }
