@@ -145,12 +145,21 @@ def build_router(
         if not records:
             return records
         pairs = [(r.get("game_id", ""), r.get("printing_id", "")) for r in records]
-        uris = engine.catalog_db.get_image_uris(pairs)
+        meta_map = engine.catalog_db.get_card_metadata(pairs)
         for r in records:
-            uri = uris.get((r.get("game_id", ""), r.get("printing_id", "")))
+            meta = meta_map.get((r.get("game_id", ""), r.get("printing_id", "")))
+            if not meta:
+                r.setdefault("colors", [])
+                r.setdefault("card_type", "")
+                r.setdefault("rarity", "")
+                continue
+            uri = meta.get("image_uri")
             if uri:
                 r["online_image_url"] = uri
                 r["online_image_large_url"] = uri.replace("/small/", "/normal/")
+            r["colors"] = list(meta.get("colors") or [])
+            r["card_type"] = meta.get("card_type") or ""
+            r["rarity"] = meta.get("rarity") or ""
         return records
 
     def _enrich_one(record: dict) -> dict:

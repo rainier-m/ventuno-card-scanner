@@ -209,13 +209,13 @@ class CatalogDB:
             ).fetchone()
             return self._row_to_card(row) if row else None
 
-    def get_image_uris(
+    def get_card_metadata(
         self, pairs: Sequence[tuple[str, str]]
-    ) -> dict[tuple[str, str], str]:
+    ) -> dict[tuple[str, str], dict]:
         unique = list({(g, p) for g, p in pairs if g and p})
         if not unique:
             return {}
-        out: dict[tuple[str, str], str] = {}
+        out: dict[tuple[str, str], dict] = {}
         with self._lock:
             # Query in batches of 200 to stay well under SQLite variable limits
             for i in range(0, len(unique), 200):
@@ -225,13 +225,31 @@ class CatalogDB:
                 for g, p in chunk:
                     params.extend([g, p])
                 rows = self._conn.execute(
-                    f"SELECT game_id, printing_id, image_uri FROM cards WHERE image_uri IS NOT NULL AND ({cond})",
+                    f"""
+                    SELECT game_id, printing_id, image_uri, colors_json, card_type, rarity
+                    FROM cards
+                    WHERE ({cond})
+                    """,
                     params,
                 ).fetchall()
                 for r in rows:
-                    if r["image_uri"]:
-                        out[(r["game_id"], r["printing_id"])] = str(r["image_uri"])
+                    try:
+                        colors = json.loads(r["colors_json"]) if r["colors_json"] else []
+                    except Exception:
+                        colors = []
+                    out[(r["game_id"], r["printing_id"])] = {
+                        "image_uri": str(r["image_uri"]) if r["image_uri"] else None,
+                        "colors": list(colors) if isinstance(colors, list) else [],
+                        "card_type": str(r["card_type"] or ""),
+                        "rarity": str(r["rarity"] or ""),
+                    }
         return out
+
+    def get_image_uris(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        meta = self.get_card_metadata(pairs)
+        return {k: v["image_uri"] for k, v in meta.items() if v.get("image_uri")}
 
     def get_printings_by_name(self, game_id: str, name: str) -> list[CardRecord]:
         with self._lock:

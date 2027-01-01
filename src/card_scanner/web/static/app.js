@@ -4,6 +4,11 @@
     activeSessionId: 1,
     activeBinderId: Number(localStorage.getItem("ventuno_active_binder_id") || "0") || null,
     binders: [],
+    binderItemsRaw: [],
+    binderMeta: null,
+    binderSort: localStorage.getItem("ventuno_binder_sort") || "set_num",
+    binderColors: new Set(),
+    binderColorMode: "any",
     binderView: "grid",
     activeTab: "scan",
     lastScan: null,
@@ -605,19 +610,145 @@
     refreshStatus();
   }
 
-  async function loadBinderItems() {
-    if (!state.activeBinderId) return;
-    const q = $("binder-search") ? $("binder-search").value.trim() : "";
-    const g = $("binder-game-filter") ? $("binder-game-filter").value : "";
-    const params = new URLSearchParams();
-    if (q) params.set("search", q);
-    if (g) params.set("game_id", g);
-    updateBinderExportLinks();
+  const WUBRG_ORDER = ["W", "U", "B", "R", "G"];
 
-    const data = await api(`/api/binders/${state.activeBinderId}/items?${params.toString()}`);
-    const b = data.binder;
-    const items = data.items || [];
-    $("binder-stats").textContent = `${b.name} (${b.kind}) · ${b.total_cards} cards · ${b.unique_cards} unique · $${Number(b.estimated_value_usd).toFixed(2)} est.`;
+  function parseCollectorNumber(val) {
+    const s = String(val || "").trim().toLowerCase();
+    if (!s) return { num: 999999, suffix: "" };
+    const m = s.match(/^([a-z]*)(\d+)(.*)$/);
+    if (m) {
+      return { prefix: m[1] || "", num: parseInt(m[2], 10), suffix: m[3] || "" };
+    }
+    return { prefix: s, num: 999999, suffix: "" };
+  }
+
+  function compareSetAndNumber(a, b) {
+    const sa = String(a.set_code || "").toLowerCase();
+    const sb = String(b.set_code || "").toLowerCase();
+    if (sa !== sb) return sa.localeCompare(sb);
+    const ca = parseCollectorNumber(a.collector_number);
+    const cb = parseCollectorNumber(b.collector_number);
+    if (ca.prefix !== cb.prefix) return ca.prefix.localeCompare(cb.prefix);
+    if (ca.num !== cb.num) return ca.num - cb.num;
+    if (ca.suffix !== cb.suffix) return ca.suffix.localeCompare(cb.suffix);
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  }
+
+  function manaColorSortKey(item) {
+    const cols = Array.isArray(item.colors) ? item.colors.filter((c) => WUBRG_ORDER.includes(c)) : [];
+    const ordered = WUBRG_ORDER.filter((c) => cols.includes(c));
+    const isLand = String(item.card_type || "").toLowerCase().includes("land");
+    if (ordered.length === 1) {
+      return [WUBRG_ORDER.indexOf(ordered[0]), 1, ordered[0]];
+    }
+    if (ordered.length >= 2) {
+      const sig = ordered.map((c) => WUBRG_ORDER.indexOf(c)).join("");
+      return [5, ordered.length, sig];
+    }
+    return [isLand ? 7 : 6, 0, ""];
+  }
+
+  function matchesManaColorFilter(item, selected, mode) {
+    if (!selected || selected.size === 0) return true;
+    const cols = Array.isArray(item.colors) ? item.colors.filter((c) => WUBRG_ORDER.includes(c)) : [];
+    const hasC = selected.has("C");
+    const hasM = selected.has("M");
+    const wubrgSel = [...selected].filter((c) => WUBRG_ORDER.includes(c));
+
+    if (mode === "all") {
+      if (hasC && cols.length !== 0) return false;
+      if (hasM && cols.length < 2) return false;
+      for (const c of wubrgSel) {
+        if (!cols.includes(c)) return false;
+      }
+      return true;
+    }
+
+    if (mode === "only") {
+      if (cols.length === 0) {
+        return hasC && !hasM;
+      }
+      if (hasM && cols.length < 2) return false;
+      if (wubrgSel.length === 0) {
+        return hasM ? cols.length >= 2 : false;
+      }
+      return cols.every((c) => wubrgSel.includes(c));
+    }
+
+    // Default: "any" — matches if card fits any selected color/bucket
+    if (hasC && cols.length === 0) return true;
+    if (hasM && cols.length >= 2) return true;
+    return wubrgSel.some((c) => cols.includes(c));
+  }
+
+  function renderManaPipsHtml(item) {
+    if ((item.game_id || "").toLowerCase() !== "mtg") return "";
+    const cols = Array.isArray(item.colors) ? WUBRG_ORDER.filter((c) => item.colors.includes(c)) : [];
+    if (!cols.length) {
+      const isLand = String(item.card_type || "").toLowerCase().includes("land");
+      const label = isLand ? "L" : "C";
+      const title = isLand ? "Land" : "Colorless";
+      return `<span class="mana-pips" title="${title}"><span class="mana-pip mana-C">${label}</span></span>`;
+    }
+    return `<span class="mana-pips" title="${escapeHtml(cols.join(""))}">${cols.map((c) => `<span class="mana-pip mana-${c}">${c}</span>`).join("")}</span>`;
+  }
+
+  function updateManaColorButtonsUI() {
+    const bar = $("binder-color-bar");
+    if (!bar) return;
+    bar.querySelectorAll(".mana-btn").forEach((btn) => {
+      const c = btn.dataset.color;
+      if (c === "ALL") {
+        btn.classList.toggle("active", state.binderColors.size === 0);
+      } else {
+        btn.classList.toggle("active", state.binderColors.has(c));
+      }
+    });
+  }
+
+  function renderBinderItemsView() {
+    const b = state.binderMeta;
+    const rawItems = state.binderItemsRaw || [];
+    if (!b) return;
+
+    const filtered = rawItems.filter((it) =>
+      matchesManaColorFilter(it, state.binderColors, state.binderColorMode)
+    );
+    const sortBy = state.binderSort || "set_num";
+    const items = [...filtered].sort((a, c) => {
+      if (sortBy === "name_asc") {
+        const cmp = String(a.name || "").localeCompare(String(c.name || ""));
+        return cmp !== 0 ? cmp : compareSetAndNumber(a, c);
+      }
+      if (sortBy === "name_desc") {
+        const cmp = String(c.name || "").localeCompare(String(a.name || ""));
+        return cmp !== 0 ? cmp : compareSetAndNumber(a, c);
+      }
+      if (sortBy === "color") {
+        const ka = manaColorSortKey(a);
+        const kc = manaColorSortKey(c);
+        if (ka[0] !== kc[0]) return ka[0] - kc[0];
+        if (ka[1] !== kc[1]) return ka[1] - kc[1];
+        if (ka[2] !== kc[2]) return String(ka[2]).localeCompare(String(kc[2]));
+        return compareSetAndNumber(a, c);
+      }
+      if (sortBy === "price_desc") {
+        const pa = a.price_usd != null ? Number(a.price_usd) : -1;
+        const pc = c.price_usd != null ? Number(c.price_usd) : -1;
+        if (pc !== pa) return pc - pa;
+        return compareSetAndNumber(a, c);
+      }
+      if (sortBy === "newest") {
+        return (c.id || 0) - (a.id || 0);
+      }
+      // Default: "set_num"
+      return compareSetAndNumber(a, c);
+    });
+
+    const filteredTag = state.binderColors.size > 0
+      ? ` · showing ${items.length} of ${rawItems.length} matching color filter`
+      : "";
+    $("binder-stats").textContent = `${b.name} (${b.kind}) · ${b.total_cards} cards · ${b.unique_cards} unique · $${Number(b.estimated_value_usd).toFixed(2)} est.${filteredTag}`;
     if ($("binder-desc")) {
       if (b.description) {
         $("binder-desc").textContent = b.description;
@@ -634,8 +765,11 @@
     tbody.innerHTML = "";
 
     if (!items.length) {
-      grid.innerHTML = '<div class="empty-state">This binder is empty. Scan a card and click <strong>+ Add This Card to Binder</strong> under Last Scanned Card!</div>';
-      tbody.innerHTML = '<tr><td colspan="8" class="subtle">No cards in this binder yet.</td></tr>';
+      const msg = rawItems.length
+        ? 'No cards match your current Mana Color / search filter. Click <strong>All</strong> to reset.'
+        : 'This binder is empty. Scan a card and click <strong>+ Add This Card to Binder</strong> under Last Scanned Card!';
+      grid.innerHTML = `<div class="empty-state">${msg}</div>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="subtle">${rawItems.length ? "No cards match current filter." : "No cards in this binder yet."}</td></tr>`;
       return;
     }
 
@@ -651,6 +785,7 @@
         ? `<span class="binder-finish-badge">${escapeHtml(it.finish)}</span>`
         : "";
       const noteHtml = it.notes ? `<p class="binder-note-line" title="${escapeHtml(it.notes)}">${escapeHtml(it.notes)}</p>` : "";
+      const pipsHtml = renderManaPipsHtml(it);
       slot.innerHTML = `
         <div class="binder-slot-img-wrap" title="Click to view &amp; edit card">
           ${imgHtml}
@@ -659,7 +794,7 @@
         </div>
         <div class="binder-slot-meta">
           <h4 title="Click to view &amp; edit">${escapeHtml(it.name)}</h4>
-          <p class="subtle">${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")} · ${it.price_usd != null ? "$" + Number(it.price_usd).toFixed(2) : "—"}</p>
+          <p class="subtle">${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")} · ${it.price_usd != null ? "$" + Number(it.price_usd).toFixed(2) : "—"}${pipsHtml}</p>
           ${noteHtml}
           <div class="binder-slot-actions">
             <div>
@@ -707,7 +842,7 @@
       tr.innerHTML = `
         <td>${escapeHtml(it.quantity)}</td>
         <td><span class="pill">${escapeHtml(it.game_id)}</span></td>
-        <td>${escapeHtml(it.name)}</td>
+        <td>${escapeHtml(it.name)}${pipsHtml}</td>
         <td>${escapeHtml((it.set_code || "").toUpperCase())} #${escapeHtml(it.collector_number || "—")}</td>
         <td>${escapeHtml(it.finish)}</td>
         <td class="subtle">${escapeHtml(it.notes || "—")}</td>
@@ -724,6 +859,23 @@
       });
       tbody.appendChild(tr);
     });
+  }
+
+  async function loadBinderItems() {
+    if (!state.activeBinderId) return;
+    const q = $("binder-search") ? $("binder-search").value.trim() : "";
+    const g = $("binder-game-filter") ? $("binder-game-filter").value : "";
+    const params = new URLSearchParams();
+    if (q) params.set("search", q);
+    if (g) params.set("game_id", g);
+    updateBinderExportLinks();
+
+    const data = await api(`/api/binders/${state.activeBinderId}/items?${params.toString()}`);
+    state.binderMeta = data.binder;
+    state.binderItemsRaw = data.items || [];
+    if ($("binder-sort")) $("binder-sort").value = state.binderSort;
+    updateManaColorButtonsUI();
+    renderBinderItemsView();
   }
 
   function openEditBinderModal() {
@@ -1537,6 +1689,36 @@
 
   $("binder-search").addEventListener("input", loadBinderItems);
   $("binder-game-filter").addEventListener("change", loadBinderItems);
+  if ($("binder-sort")) {
+    $("binder-sort").value = state.binderSort;
+    $("binder-sort").addEventListener("change", (e) => {
+      state.binderSort = e.target.value;
+      localStorage.setItem("ventuno_binder_sort", state.binderSort);
+      renderBinderItemsView();
+    });
+  }
+  if ($("binder-color-mode")) {
+    $("binder-color-mode").addEventListener("change", (e) => {
+      state.binderColorMode = e.target.value;
+      renderBinderItemsView();
+    });
+  }
+  if ($("binder-color-bar")) {
+    $("binder-color-bar").querySelectorAll(".mana-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const c = btn.dataset.color;
+        if (c === "ALL") {
+          state.binderColors.clear();
+        } else if (state.binderColors.has(c)) {
+          state.binderColors.delete(c);
+        } else {
+          state.binderColors.add(c);
+        }
+        updateManaColorButtonsUI();
+        renderBinderItemsView();
+      });
+    });
+  }
   $("binder-view-toggle").addEventListener("click", () => {
     state.binderView = state.binderView === "grid" ? "table" : "grid";
     $("binder-grid").classList.toggle("hidden", state.binderView !== "grid");

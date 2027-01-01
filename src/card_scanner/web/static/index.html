@@ -289,11 +289,19 @@
         <div class="panel-header wrap" style="margin-top:4px;">
           <div class="filter-row" style="margin-bottom:0;flex:1;">
             <input type="search" id="binder-search" placeholder="Filter binder by name, set, #, or notes..." />
-            <select id="binder-game-filter">
+            <select id="binder-game-filter" aria-label="Filter by Game">
               <option value="">All Games</option>
               <option value="mtg">Magic: The Gathering</option>
               <option value="cyberpunk">Cyberpunk TCG</option>
               <option value="sorcery">Sorcery: Contested Realm</option>
+            </select>
+            <select id="binder-sort" aria-label="Sort Binder Cards">
+              <option value="set_num">Sort: Set &amp; Set #</option>
+              <option value="name_asc">Sort: Name (A → Z)</option>
+              <option value="name_desc">Sort: Name (Z → A)</option>
+              <option value="color">Sort: Mana Color (WUBRG)</option>
+              <option value="newest">Sort: Recently Added</option>
+              <option value="price_desc">Sort: Price (High → Low)</option>
             </select>
             <button id="binder-view-toggle" class="btn btn-sm">Table View</button>
           </div>
@@ -303,6 +311,22 @@
             <a id="binder-exp-json" class="btn btn-sm" href="#">JSON</a>
             <a id="binder-exp-obsidian" class="btn btn-sm btn-primary" href="#">Obsidian MD</a>
           </div>
+        </div>
+        <div id="binder-color-bar" class="mana-filter-bar" role="group" aria-label="Filter by Mana Color">
+          <span class="subtle" style="font-size:0.82rem;margin-right:2px;">Mana Colors:</span>
+          <button type="button" class="btn btn-sm mana-btn active" data-color="ALL" title="Show all colors">All</button>
+          <button type="button" class="btn btn-sm mana-btn mana-W" data-color="W" title="White">W</button>
+          <button type="button" class="btn btn-sm mana-btn mana-U" data-color="U" title="Blue">U</button>
+          <button type="button" class="btn btn-sm mana-btn mana-B" data-color="B" title="Black">B</button>
+          <button type="button" class="btn btn-sm mana-btn mana-R" data-color="R" title="Red">R</button>
+          <button type="button" class="btn btn-sm mana-btn mana-G" data-color="G" title="Green">G</button>
+          <button type="button" class="btn btn-sm mana-btn mana-M" data-color="M" title="Multicolor (2+ colors)">Multi</button>
+          <button type="button" class="btn btn-sm mana-btn mana-C" data-color="C" title="Colorless / Land">C / Land</button>
+          <select id="binder-color-mode" aria-label="Mana Color Match Mode" style="margin-left:auto;">
+            <option value="any">Match: Any Selected</option>
+            <option value="all">Match: All Selected</option>
+            <option value="only">Match: Only Selected</option>
+          </select>
         </div>
         <div class="filter-row" style="margin-top:10px;">
           <input type="search" id="binder-quick-add" placeholder="+ Quick one-off add from catalog (type card name)..." />

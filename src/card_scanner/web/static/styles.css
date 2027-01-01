@@ -299,6 +299,55 @@ select, input[type="text"], input[type="search"], input[type="file"], input[type
   gap: 12px;
   margin-top: 12px;
 }
+.mana-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.mana-btn {
+  min-width: 34px;
+  justify-content: center;
+  font-weight: 700;
+  opacity: 0.72;
+  transition: transform 0.1s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+}
+.mana-btn:hover { opacity: 0.95; }
+.mana-btn.active {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.mana-W { background: #f4efe0; color: #2b2416; border-color: #d6c89d; }
+.mana-U { background: #1e4d7a; color: #e8f4ff; border-color: #3d82c4; }
+.mana-B { background: #2d2536; color: #e7dcf2; border-color: #6b5880; }
+.mana-R { background: #7f251e; color: #ffebe8; border-color: #cc4c40; }
+.mana-G { background: #1e5233; color: #e6faee; border-color: #3c945d; }
+.mana-M { background: linear-gradient(135deg, #c69a2b, #8f6315); color: #fff8e1; border-color: #e0b94a; }
+.mana-C { background: #3f4754; color: #edf1f7; border-color: #7b8699; }
+.mana-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+  margin-left: 4px;
+}
+.mana-pip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+  border: 1px solid rgba(255,255,255,0.2);
+}
 .binder-slot {
   background: var(--surface-2);
   border: 1px solid var(--border);

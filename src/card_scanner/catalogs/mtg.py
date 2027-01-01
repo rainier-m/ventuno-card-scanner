@@ -175,6 +175,15 @@ class MagicAdapter(CatalogAdapter):
                     price_raw = prices.get("usd") or prices.get("usd_foil")
                     price_usd = float(price_raw) if price_raw not in (None, "") else None
 
+                    colors_raw = item.get("colors")
+                    if colors_raw is None and isinstance(item.get("card_faces"), list):
+                        face_colors: list[str] = []
+                        for face in item["card_faces"]:
+                            for col in face.get("colors") or []:
+                                if col not in face_colors:
+                                    face_colors.append(col)
+                        colors_raw = face_colors
+
                     batch.append(
                         CardRecord(
                             game_id=self.game_id,
@@ -186,7 +195,7 @@ class MagicAdapter(CatalogAdapter):
                             collector_number=str(item.get("collector_number", "")),
                             rarity=str(item.get("rarity", "")),
                             card_type=str(item.get("type_line", "")),
-                            colors=list(item.get("colors") or []),
+                            colors=list(colors_raw or []),
                             finishes=list(item.get("finishes") or ["nonfoil"]),
                             price_usd=price_usd,
                             image_uri=image_uri,

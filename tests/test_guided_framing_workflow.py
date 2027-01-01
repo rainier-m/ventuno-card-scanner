@@ -164,8 +164,14 @@ def test_guided_framing_ui_elements_present():
     assert 'id="reassign-save-btn"' in html
     assert 'id="reassign-qty"' in html
     assert 'id="reassign-selected-note"' in html
+    assert 'id="binder-sort"' in html
+    assert 'id="binder-color-bar"' in html
+    assert 'id="binder-color-mode"' in html
     assert "cardImageUrl" in js
     assert "saveReassignModal" in js
+    assert "compareSetAndNumber" in js
+    assert "manaColorSortKey" in js
+    assert "matchesManaColorFilter" in js
     assert "/api/storage/prune-scans" in js
     css = Path("src/card_scanner/web/static/styles.css").read_text(encoding="utf-8")
     assert "width: 94%;" in css
@@ -387,3 +393,52 @@ def test_online_card_artwork_enrichment_zero_disk_bloat_and_prune_storage(tmp_pa
     assert reassigned["finish"] == "etched"
     assert reassigned["quantity"] == 2
     assert reassigned["online_image_large_url"] == "https://cards.scryfall.io/normal/front/1/2/1234.jpg"
+
+    # 5. Binder items include colors, card_type, and rarity for sorting & mana color filtering
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-205",
+                name="Thalia, the Survivor",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="205",
+                rarity="rare",
+                card_type="Legendary Creature — Human Soldier",
+                colors=["W", "G"],
+                price_usd=2.50,
+            ),
+            CardRecord(
+                game_id="mtg",
+                printing_id="fra-260",
+                name="Plains",
+                set_code="fra",
+                set_name="Reality Fracture",
+                collector_number="260",
+                rarity="common",
+                card_type="Basic Land — Plains",
+                colors=[],
+                price_usd=0.25,
+            ),
+        ]
+    )
+    add_wg = client.post(
+        f"/api/binders/{binder['id']}/items/from-card",
+        json={"game_id": "mtg", "printing_id": "fra-205", "quantity": 1, "finish": "nonfoil"},
+    ).json()
+    assert add_wg["item"]["colors"] == ["W", "G"]
+    assert add_wg["item"]["rarity"] == "rare"
+    assert "Creature" in add_wg["item"]["card_type"]
+
+    client.post(
+        f"/api/binders/{binder['id']}/items/from-card",
+        json={"game_id": "mtg", "printing_id": "fra-260", "quantity": 2, "finish": "nonfoil"},
+    )
+    enriched_binder_items = {
+        it["printing_id"]: it
+        for it in client.get(f"/api/binders/{binder['id']}/items").json()["items"]
+    }
+    assert enriched_binder_items["fra-205"]["colors"] == ["W", "G"]
+    assert enriched_binder_items["fra-260"]["colors"] == []
+    assert "Land" in enriched_binder_items["fra-260"]["card_type"]
