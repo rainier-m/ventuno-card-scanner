@@ -201,6 +201,7 @@ def test_ventuno_firmware_sketch_and_ui_hooks_exist():
         'Bridge.provide("led_result"',
         'Bridge.provide("led_idle"',
         "setAllRgbSolid",
+        "setRgbProgressSteps",
     ):
         assert token in sketch
     assert "updateRgbSoftwarePwm" not in sketch

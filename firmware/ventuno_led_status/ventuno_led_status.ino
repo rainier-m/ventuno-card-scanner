@@ -8,9 +8,10 @@
  *   - Arduino RouterBridge (MessagePack-RPC from Linux Python card-scanner)
  *
  * Exposed RPC methods:
- *   - led_frame_flash()      : Brief 8x13 matrix flash -> 4 blue corner brackets (RGB steady Blue)
- *   - led_progress(int pct)  : Left-to-right matrix fill (0..100%) + RGB steady Blue ON
- *   - led_result(int status) : 1 = All Green + Checkmark, 2 = All Orange/Amber + '!', 0 = Idle OFF
+ *   - led_frame_flash()      : Brief 8x13 matrix flash -> 4 blue corner brackets (RGB LEDs off)
+ *   - led_progress(int pct)  : Left-to-right matrix fill (0..100%) + 4 RGB LEDs light up
+ *                              steadily in Blue at 25%, 50%, 75%, and 100%
+ *   - led_result(int status) : 1 = All 4 Green + Checkmark, 2 = All 4 Orange/Amber + '!', 0 = Off
  *   - led_idle()             : Clear matrix & turn all 4 RGB LEDs OFF
  */
 
@@ -95,12 +96,34 @@ static const uint8_t FRAME_REVIEW[MATRIX_PIXELS] = {
   0, 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0, 0,
 };
 
-// Solid DC ON/OFF control for active-low RGB LEDs (zero software-PWM flicker)
+// Solid DC ON/OFF control for active-low RGB LEDs (zero flashing/PWM flicker)
+static void setRgbIndexSolid(size_t idx, bool redOn, bool greenOn, bool blueOn) {
+  if (idx >= NUM_RGB_LEDS) return;
+  digitalWrite(RGB_LEDS[idx].r, redOn ? LOW : HIGH);
+  digitalWrite(RGB_LEDS[idx].g, greenOn ? LOW : HIGH);
+  digitalWrite(RGB_LEDS[idx].b, blueOn ? LOW : HIGH);
+}
+
 static void setAllRgbSolid(bool redOn, bool greenOn, bool blueOn) {
   for (size_t i = 0; i < NUM_RGB_LEDS; ++i) {
-    digitalWrite(RGB_LEDS[i].r, redOn ? LOW : HIGH);
-    digitalWrite(RGB_LEDS[i].g, greenOn ? LOW : HIGH);
-    digitalWrite(RGB_LEDS[i].b, blueOn ? LOW : HIGH);
+    setRgbIndexSolid(i, redOn, greenOn, blueOn);
+  }
+}
+
+// Light up the 4 RGB LEDs steadily in Blue at 25%, 50%, 75%, and 100%
+static void setRgbProgressSteps(int pct) {
+  size_t litCount = 0;
+  if (pct >= 100) {
+    litCount = 4;
+  } else if (pct >= 75) {
+    litCount = 3;
+  } else if (pct >= 50) {
+    litCount = 2;
+  } else if (pct >= 25) {
+    litCount = 1;
+  }
+  for (size_t i = 0; i < NUM_RGB_LEDS; ++i) {
+    setRgbIndexSolid(i, false, false, i < litCount);
   }
 }
 
@@ -140,8 +163,8 @@ static void drawProgressBar(int pct) {
   }
   matrix.draw(frameBuf);
 
-  // Keep all 4 RGB LEDs steadily ON in solid Blue while processing (no flashing)
-  setAllRgbSolid(false, false, pct > 0);
+  // Light the 4 RGB LEDs progressively in steady Blue at 25%, 50%, 75%, 100%
+  setRgbProgressSteps(pct);
 }
 
 // --- RPC Handlers exposed to Linux Python card-scanner via arduino-router ---
@@ -149,8 +172,8 @@ static void drawProgressBar(int pct) {
 bool led_frame_flash() {
   currentMode = MODE_FRAME_FLASH;
   flashStartedAtMs = millis();
-  drawSolid(7);                   // Crisp 8x13 matrix shutter flash
-  setAllRgbSolid(false, false, true);  // Steady solid Blue on all 4 RGB LEDs (no flash)
+  drawSolid(7);                           // Brief 8x13 matrix shutter flash
+  setAllRgbSolid(false, false, false);    // Keep 4 RGB LEDs off until scan progress begins
   return true;
 }
 
@@ -206,7 +229,6 @@ void loop() {
   if (currentMode == MODE_FRAME_FLASH && (millis() - flashStartedAtMs) >= FLASH_DURATION_MS) {
     currentMode = MODE_FRAME_CORNERS;
     drawPattern(FRAME_CORNERS);  // Blue LEDs in the 4 corners of the 8x13 matrix
-    setAllRgbSolid(false, false, true);  // Keep 4 RGB LEDs steady solid Blue
   }
   delay(10);
 }
