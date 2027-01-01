@@ -161,7 +161,11 @@ def test_guided_framing_ui_elements_present():
     assert 'id="col-sort"' in html
     assert 'id="storage-badge"' in html
     assert 'id="prune-scans-btn"' in html
+    assert 'id="reassign-save-btn"' in html
+    assert 'id="reassign-qty"' in html
+    assert 'id="reassign-selected-note"' in html
     assert "cardImageUrl" in js
+    assert "saveReassignModal" in js
     assert "/api/storage/prune-scans" in js
     css = Path("src/card_scanner/web/static/styles.css").read_text(encoding="utf-8")
     assert "width: 94%;" in css
@@ -352,3 +356,34 @@ def test_online_card_artwork_enrichment_zero_disk_bloat_and_prune_storage(tmp_pa
     assert pending_raw.exists()
     assert pruned["scans_storage"]["file_count"] == 2
     assert pruned["scans_storage"]["prunable_count"] == 0
+
+    # 4. Fix / Edit modal endpoints: PATCH finish+quantity, and reassign with quantity
+    catalog_db.upsert_cards(
+        [
+            CardRecord(
+                game_id="mtg",
+                printing_id="cmm-378",
+                name="Sol Ring",
+                set_code="cmm",
+                set_name="Commander Masters",
+                collector_number="378",
+                price_usd=1.85,
+                image_uri="https://cards.scryfall.io/small/front/1/2/1234.jpg",
+            )
+        ]
+    )
+    patched = client.patch(
+        f"/api/collection/{scan['id']}",
+        json={"finish": "foil", "quantity": 3},
+    ).json()
+    assert patched["finish"] == "foil"
+    assert patched["quantity"] == 3
+
+    reassigned = client.post(
+        f"/api/collection/{scan['id']}/reassign",
+        json={"game_id": "mtg", "printing_id": "cmm-378", "finish": "etched", "quantity": 2},
+    ).json()
+    assert reassigned["name"] == "Sol Ring"
+    assert reassigned["finish"] == "etched"
+    assert reassigned["quantity"] == 2
+    assert reassigned["online_image_large_url"] == "https://cards.scryfall.io/normal/front/1/2/1234.jpg"

@@ -421,7 +421,7 @@
   <div id="reassign-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
     <div class="modal-card">
       <div class="panel-header">
-        <h2 id="reassign-title">Fix / Reassign Scanned Card</h2>
+        <h2 id="reassign-title">Fix / Edit Scanned Card</h2>
         <button id="reassign-close-btn" class="btn btn-sm">×</button>
       </div>
       <div class="last-card" style="margin-bottom:10px;">
@@ -430,25 +430,35 @@
           <h3 id="reassign-current-name"></h3>
           <p id="reassign-current-meta" class="subtle"></p>
           <div class="inline-controls">
-            <select id="reassign-game">
+            <select id="reassign-game" aria-label="Game">
               <option value="mtg">Magic: The Gathering</option>
               <option value="cyberpunk">Cyberpunk TCG</option>
               <option value="sorcery">Sorcery: Contested Realm</option>
             </select>
-            <select id="reassign-finish">
+            <select id="reassign-finish" aria-label="Finish">
               <option value="nonfoil">Non-Foil</option>
               <option value="foil">Foil</option>
               <option value="etched">Etched</option>
               <option value="promo">Promo</option>
             </select>
+            <div class="inline-controls" style="margin-top:0;gap:4px;">
+              <span class="subtle">Qty:</span>
+              <button type="button" id="reassign-qty-dec" class="btn btn-sm">−</button>
+              <input type="number" id="reassign-qty" min="1" value="1" style="width:64px;text-align:center;" aria-label="Quantity" />
+              <button type="button" id="reassign-qty-inc" class="btn btn-sm">+</button>
+            </div>
           </div>
+          <p id="reassign-selected-note" class="subtle hidden" style="margin-top:6px;color:var(--green);"></p>
         </div>
       </div>
-      <input type="search" id="reassign-search" style="width:100%;" placeholder="Search correct card name (e.g. Carnivorous Cultivator)..." />
+      <input type="search" id="reassign-search" style="width:100%;" placeholder="Optional: search to reassign to a different card (e.g. Carnivorous Cultivator)..." />
       <div id="reassign-results" class="cand-list" style="margin-top:10px;max-height:240px;overflow-y:auto;"></div>
       <div class="action-row" style="justify-content:space-between;">
-        <button id="reassign-reopen-btn" class="btn btn-sm">Send Back to Review Queue</button>
-        <button id="reassign-cancel-btn" class="btn btn-sm">Cancel</button>
+        <button type="button" id="reassign-reopen-btn" class="btn btn-sm">Send Back to Review Queue</button>
+        <div class="export-row">
+          <button type="button" id="reassign-cancel-btn" class="btn btn-sm">Cancel</button>
+          <button type="button" id="reassign-save-btn" class="btn btn-sm btn-primary">Save Changes</button>
+        </div>
       </div>
     </div>
   </div>

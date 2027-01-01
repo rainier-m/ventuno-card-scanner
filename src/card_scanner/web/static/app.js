@@ -11,6 +11,7 @@
     stagedFrame: null,
     isBusy: false,
     reassignScan: null,
+    reassignSelectedCard: null,
     activeBinderItem: null,
     lastDiagnostics: null,
     lastDiagKey: null,
@@ -1196,18 +1197,30 @@
 
   function closeReassignModal() {
     state.reassignScan = null;
+    state.reassignSelectedCard = null;
     $("reassign-modal").classList.add("hidden");
     $("reassign-results").innerHTML = "";
     $("reassign-search").value = "";
+    if ($("reassign-selected-note")) {
+      $("reassign-selected-note").textContent = "";
+      $("reassign-selected-note").classList.add("hidden");
+    }
   }
 
   function openReassignModal(scan) {
     if (!scan) return;
     state.reassignScan = scan;
+    state.reassignSelectedCard = null;
     $("reassign-current-name").textContent = scan.name;
-    $("reassign-current-meta").textContent = `Currently: ${(scan.game_id || "").toUpperCase()} · ${(scan.set_code || "").toUpperCase()} #${scan.collector_number || "—"} (${scan.finish || "nonfoil"})`;
+    $("reassign-current-meta").textContent = `Currently: ${(scan.game_id || "").toUpperCase()} · ${(scan.set_code || "").toUpperCase()} #${scan.collector_number || "—"} (${scan.finish || "nonfoil"} · ×${scan.quantity || 1})`;
     $("reassign-game").value = scan.game_id || "mtg";
     $("reassign-finish").value = scan.finish || "nonfoil";
+    if ($("reassign-qty")) $("reassign-qty").value = String(Math.max(1, Number(scan.quantity || 1)));
+    if ($("reassign-selected-note")) {
+      $("reassign-selected-note").textContent = "";
+      $("reassign-selected-note").classList.add("hidden");
+    }
+    if ($("reassign-save-btn")) $("reassign-save-btn").textContent = "Save Changes";
     const prevUrl = scan.image_path
       ? `/api/scans/${encodeURIComponent(scan.image_path)}`
       : cardImageUrl(scan, true);
@@ -1217,10 +1230,58 @@
     } else {
       $("reassign-img").classList.add("hidden");
     }
-    $("reassign-results").innerHTML = '<p class="subtle">Type at least 2 characters to search the catalog...</p>';
+    $("reassign-results").innerHTML = '<p class="subtle">Edit finish/quantity above and click <strong>Save Changes</strong>, or search below to pick a different card.</p>';
     $("reassign-search").value = "";
     $("reassign-modal").classList.remove("hidden");
     $("reassign-search").focus();
+  }
+
+  async function saveReassignModal() {
+    const scan = state.reassignScan;
+    if (!scan) return;
+    const fin = $("reassign-finish").value || "nonfoil";
+    const qty = Math.max(1, Number($("reassign-qty") ? $("reassign-qty").value : (scan.quantity || 1)));
+    const saveBtn = $("reassign-save-btn");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      let updated;
+      if (state.reassignSelectedCard) {
+        const c = state.reassignSelectedCard;
+        updated = await api(`/api/collection/${scan.id}/reassign`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            game_id: c.game_id,
+            printing_id: c.printing_id,
+            finish: fin,
+            quantity: qty,
+          }),
+        });
+        showToast(
+          updated.training_sample_saved
+            ? `Saved as ${updated.name} & captured training sample!`
+            : `Saved as ${updated.name}`
+        );
+      } else {
+        updated = await api(`/api/collection/${scan.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ finish: fin, quantity: qty }),
+        });
+        showToast(`Saved changes to ${updated.name}`);
+      }
+      closeReassignModal();
+      if (state.lastScan && state.lastScan.id === updated.id) {
+        renderLastScan(updated);
+      }
+      await hydrateLatestScan();
+      if (state.activeTab === "collection") await loadCollection();
+      refreshStatus();
+    } catch (err) {
+      showToast("Save failed: " + err.message);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
   }
 
   async function runReassignSearch() {
@@ -1228,7 +1289,7 @@
     const q = $("reassign-search").value.trim();
     const box = $("reassign-results");
     if (q.length < 2) {
-      box.innerHTML = '<p class="subtle">Type at least 2 characters to search the catalog...</p>';
+      box.innerHTML = '<p class="subtle">Edit finish/quantity above and click <strong>Save Changes</strong>, or type at least 2 characters to search the catalog...</p>';
       return;
     }
     const gid = $("reassign-game").value || "mtg";
@@ -1240,29 +1301,30 @@
     }
     res.items.forEach((c) => {
       const b = document.createElement("button");
+      b.type = "button";
       b.className = "btn cand-btn";
+      if (
+        state.reassignSelectedCard &&
+        state.reassignSelectedCard.game_id === c.game_id &&
+        state.reassignSelectedCard.printing_id === c.printing_id
+      ) {
+        b.classList.add("selected");
+      }
       const price = c.price_usd != null ? ` · $${Number(c.price_usd).toFixed(2)}` : "";
       b.innerHTML = `<span>${escapeHtml(c.name)} (${escapeHtml((c.set_code || "").toUpperCase())} #${escapeHtml(c.collector_number)})</span><span>${escapeHtml(c.set_name || "")}${escapeHtml(price)}</span>`;
-      b.addEventListener("click", async () => {
-        const targetId = state.reassignScan.id;
-        const fin = $("reassign-finish").value || "nonfoil";
-        const updated = await api(`/api/collection/${targetId}/reassign`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ game_id: c.game_id, printing_id: c.printing_id, finish: fin }),
-        });
-        closeReassignModal();
-        if (state.lastScan && state.lastScan.id === updated.id) {
-          renderLastScan(updated);
+      b.addEventListener("click", () => {
+        state.reassignSelectedCard = c;
+        box.querySelectorAll(".cand-btn").forEach((el) => el.classList.remove("selected"));
+        b.classList.add("selected");
+        if ($("reassign-selected-note")) {
+          $("reassign-selected-note").textContent = `Selected replacement: ${c.name} (${(c.set_code || "").toUpperCase()} #${c.collector_number || "—"}) — click Save Changes to apply.`;
+          $("reassign-selected-note").classList.remove("hidden");
         }
-        showToast(
-          updated.training_sample_saved
-            ? `Reassigned to ${updated.name} & saved training sample!`
-            : `Reassigned to ${updated.name}`
-        );
-        await hydrateLatestScan();
-        if (state.activeTab === "collection") loadCollection();
-        refreshStatus();
+        if ($("reassign-save-btn")) $("reassign-save-btn").textContent = "Save Changes";
+        if (!state.reassignScan.image_path && c.image_uri) {
+          $("reassign-img").src = c.image_uri.replace("/small/", "/normal/");
+          $("reassign-img").classList.remove("hidden");
+        }
       });
       box.appendChild(b);
     });
@@ -1287,6 +1349,13 @@
   $("last-reopen-btn").addEventListener("click", () => reopenScanToReview(state.lastScan));
   $("reassign-close-btn").addEventListener("click", closeReassignModal);
   $("reassign-cancel-btn").addEventListener("click", closeReassignModal);
+  $("reassign-save-btn").addEventListener("click", saveReassignModal);
+  $("reassign-qty-dec").addEventListener("click", () => {
+    $("reassign-qty").value = Math.max(1, Number($("reassign-qty").value || 1) - 1);
+  });
+  $("reassign-qty-inc").addEventListener("click", () => {
+    $("reassign-qty").value = Math.max(1, Number($("reassign-qty").value || 1) + 1);
+  });
   $("reassign-search").addEventListener("input", runReassignSearch);
   $("reassign-game").addEventListener("change", runReassignSearch);
   $("reassign-reopen-btn").addEventListener("click", () => reopenScanToReview(state.reassignScan));

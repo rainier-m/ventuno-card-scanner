@@ -316,6 +316,7 @@ class CollectionDB:
         scan_id: int,
         chosen: CardRecord,
         finish: str | None = None,
+        quantity: int | None = None,
     ) -> ScanRecord | None:
         """Replace a mistaken scan's matched card in place, preserving its scan crop and session."""
         with self._lock:
@@ -326,11 +327,12 @@ class CollectionDB:
                 if not row:
                     return None
                 new_finish = finish if finish is not None else row["finish"]
+                new_qty = max(1, int(quantity)) if quantity is not None else int(row["quantity"])
                 self._conn.execute(
                     """
                     UPDATE scanned_cards
                     SET game_id = ?, printing_id = ?, name = ?, set_code = ?, set_name = ?,
-                        collector_number = ?, finish = ?, confidence = 1.0, price_usd = ?
+                        collector_number = ?, finish = ?, quantity = ?, confidence = 1.0, price_usd = ?
                     WHERE id = ?
                     """,
                     (
@@ -341,6 +343,7 @@ class CollectionDB:
                         chosen.set_name,
                         chosen.collector_number,
                         new_finish,
+                        new_qty,
                         chosen.price_usd,
                         scan_id,
                     ),

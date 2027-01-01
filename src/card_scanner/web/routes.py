@@ -49,6 +49,7 @@ class ScanReassignBody(BaseModel):
     game_id: str
     printing_id: str
     finish: FinishType | None = None
+    quantity: int | None = Field(default=None, ge=1)
     binder_id: int | None = None
 
 
@@ -332,7 +333,9 @@ def build_router(
         chosen = engine.catalog_db.get_card(body.game_id, body.printing_id)
         if chosen is None:
             raise HTTPException(status_code=404, detail="Chosen card not found in catalog")
-        updated = engine.collection_db.reassign_scan(scan_id, chosen, finish=body.finish)
+        updated = engine.collection_db.reassign_scan(
+            scan_id, chosen, finish=body.finish, quantity=body.quantity
+        )
         if updated is None:
             raise HTTPException(status_code=404, detail="Scan not found")
         sample_path = engine.save_training_sample_for_scan(updated)

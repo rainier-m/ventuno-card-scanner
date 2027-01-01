@@ -407,6 +407,10 @@ select, input[type="text"], input[type="search"], input[type="file"], input[type
   padding: 7px 10px;
   font-size: 0.84rem;
 }
+.cand-btn.selected {
+  border-color: var(--green);
+  background: rgba(34, 197, 94, 0.14);
+}
 
 .filter-row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .filter-row input { flex: 1; min-width: 200px; }
