@@ -443,7 +443,7 @@ class CollectionDB:
     def list_review_items(self, status: str = "pending") -> list[ReviewItem]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM review_queue WHERE status = ? ORDER BY id ASC",
+                "SELECT * FROM review_queue WHERE status = ? ORDER BY id DESC",
                 (status,),
             ).fetchall()
             return [self._row_to_review(r) for r in rows]

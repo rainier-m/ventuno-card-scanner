@@ -169,7 +169,7 @@ def build_router(
     def get_status() -> dict:
         summary = engine.collection_db.collection_summary(engine.active_session_id)
         pending = engine.collection_db.list_review_items("pending")
-        latest_review = pending[-1].model_dump() if pending else None
+        latest_review = pending[0].model_dump() if pending else None
         ts = get_tailscale_status()
         return {
             "active_game": engine.active_game,

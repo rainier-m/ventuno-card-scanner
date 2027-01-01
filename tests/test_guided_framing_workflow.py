@@ -442,3 +442,23 @@ def test_online_card_artwork_enrichment_zero_disk_bloat_and_prune_storage(tmp_pa
     assert enriched_binder_items["fra-205"]["colors"] == ["W", "G"]
     assert enriched_binder_items["fra-260"]["colors"] == []
     assert "Land" in enriched_binder_items["fra-260"]["card_type"]
+
+    # 6. Review Queue defaults to newest item first (and status.latest_pending_review matches it)
+    r_newer = collection_db.add_review_item(
+        ReviewItem(
+            session_id=engine.active_session_id,
+            game_id="mtg",
+            reason="ambiguous_printing",
+            raw_ocr_text="Newer Review Card",
+            confidence=0.62,
+            image_path=None,
+            candidates=[],
+        )
+    )
+    rev_items = client.get("/api/review").json()["items"]
+    assert len(rev_items) == 2
+    assert rev_items[0]["id"] == r_newer.id
+    assert rev_items[0]["raw_ocr_text"] == "Newer Review Card"
+    assert rev_items[0]["id"] > rev_items[1]["id"]
+    status_after = client.get("/api/status").json()
+    assert status_after["latest_pending_review"]["id"] == r_newer.id
